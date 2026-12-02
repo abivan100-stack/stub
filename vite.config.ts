@@ -10,7 +10,8 @@ export default defineConfig(({ mode }) => ({
     svelte(),
     mode !== 'http' && basicSsl(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // 'prompt': a new version waits until the app is idle (App.svelte), so a live transfer never reloads.
+      registerType: 'prompt',
       includeAssets: ['icon.svg', 'icon-192.png', 'icon-512.png'],
       workbox: {
         // Precache everything, fonts and the QR worker included, so the app runs with no network.
