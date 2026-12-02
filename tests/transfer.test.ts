@@ -151,4 +151,57 @@ describe('Peer protocol', () => {
     expect(t!.error).toBe('Connection lost')
     expect(alice.connected).toBe(false)
   })
+
+  // Cancel a file before the receiver accepts it, then bring it back.
+  async function cancelBeforeAccept(alice: Peer, bob: Peer, data: Uint8Array) {
+    alice.send([new File([data as BlobPart], 'x.bin')])
+    const first = await offered(bob)
+    alice.cancel(alice.tickets[0]!)
+    await new Promise<void>((r) => {
+      const check = () => bob.tickets[0]?.status === 'cancelled' && r()
+      bob.onchange = check
+      check()
+    })
+    return first
+  }
+
+  it('re-offers a file cancelled before acceptance, and sends it once accepted', async () => {
+    const { alice, bob } = pair()
+    const data = bytes(CHUNK_SIZE + 5, 4)
+    const first = await cancelBeforeAccept(alice, bob, data)
+
+    alice.retry(alice.tickets[0]!)
+    const second = await offered(bob)
+    expect(second.id).not.toBe(first.id)
+    bob.accept(second.id, memorySink())
+
+    const got = (await settled(bob, 2)).find((t) => t.id === second.tickets[0]!.id)!
+    expect(got.status).toBe('done')
+    expect(new Uint8Array(await got.blob!.arrayBuffer())).toEqual(data)
+    expect((await settled(alice, 1))[0]!.status).toBe('done')
+  })
+
+  it('ends as declined when the receiver declines the fresh offer', async () => {
+    const { alice, bob } = pair()
+    await cancelBeforeAccept(alice, bob, bytes(10))
+
+    alice.retry(alice.tickets[0]!)
+    bob.decline((await offered(bob)).id)
+    expect((await settled(alice, 1))[0]!.status).toBe('declined')
+  })
+
+  it('re-offers when the receiver retries a file cancelled before acceptance', async () => {
+    const { alice, bob } = pair()
+    const data = bytes(20, 6)
+    await cancelBeforeAccept(alice, bob, data)
+
+    bob.retry(bob.tickets[0]!)
+    const again = await offered(bob)
+    bob.accept(again.id, memorySink())
+
+    const got = (await settled(bob, 2)).find((t) => t.id === again.tickets[0]!.id)!
+    expect(got.status).toBe('done')
+    expect(new Uint8Array(await got.blob!.arrayBuffer())).toEqual(data)
+    expect((await settled(alice, 1))[0]!.status).toBe('done')
+  })
 })
