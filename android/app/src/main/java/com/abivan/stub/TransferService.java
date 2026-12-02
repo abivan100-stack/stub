@@ -34,18 +34,24 @@ public class TransferService extends Service {
 
     /** Ask the service to stay up for `reason`. Safe to call repeatedly (later calls update the notification). */
     static void hold(Context c, String reason, String title, String text, int percent) {
-        Intent i = new Intent(c, TransferService.class).setAction(ACTION_HOLD)
-            .putExtra(EXTRA_REASON, reason)
-            .putExtra(EXTRA_TITLE, title)
-            .putExtra(EXTRA_TEXT, text)
-            .putExtra(EXTRA_PERCENT, percent);
+        Intent i = new Intent(c, TransferService.class);
+        i.setAction(ACTION_HOLD);
+        i.putExtra(EXTRA_REASON, reason);
+        i.putExtra(EXTRA_TITLE, title);
+        i.putExtra(EXTRA_TEXT, text);
+        i.putExtra(EXTRA_PERCENT, percent);
         androidx.core.content.ContextCompat.startForegroundService(c, i);
+        // Set before onStartCommand runs: a LET_GO sent right after this HOLD must not be dropped.
+        running = true;
     }
 
     static void letGo(Context c, String reason) {
         if (!running) return;
+        Intent i = new Intent(c, TransferService.class);
+        i.setAction(ACTION_LET_GO);
+        i.putExtra(EXTRA_REASON, reason);
         try {
-            c.startService(new Intent(c, TransferService.class).setAction(ACTION_LET_GO).putExtra(EXTRA_REASON, reason));
+            c.startService(i);
         } catch (Exception ignored) {
             // App fully in the background with no service: nothing to let go of.
         }
