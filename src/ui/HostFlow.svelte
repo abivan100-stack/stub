@@ -89,6 +89,9 @@
       hotspot = await start()
       addresses = await hostAddresses()
     } catch (e) {
+      // The old network was stopped before the new one failed: drop its Wi-Fi QR and the old address.
+      hotspot = null
+      addresses = await hostAddresses().catch(() => [])
       hotspotProblem = e instanceof Error ? e.message : String(e)
     } finally {
       startingHotspot = false
