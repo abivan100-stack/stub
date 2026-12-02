@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CHUNK_SIZE, chunkCount, packChunk, readChunks, rootHash, sha256, unpackChunk } from '../src/transfer/chunk'
 import { Peer, FINISHED, type Ticket } from '../src/transfer/peer'
 import { memorySink } from '../src/transfer/sink'
@@ -150,5 +150,45 @@ describe('Peer protocol', () => {
     expect(t!.status).toBe('failed')
     expect(t!.error).toBe('Connection lost')
     expect(alice.connected).toBe(false)
+  })
+
+  it('keeps two batches apart when the id generator repeats a value', async () => {
+    const { alice, bob } = pair()
+    // First two candidate ids collide; the third differs.
+    const fill = (v: number[]) => (arr: ArrayBufferView) => {
+      new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength).set(v)
+      return arr
+    }
+    const spy = vi.spyOn(crypto, 'getRandomValues')
+    spy
+      .mockImplementationOnce(fill([0xab, 0xcd]) as never)
+      .mockImplementationOnce(fill([0xab, 0xcd]) as never)
+      .mockImplementationOnce(fill([0x12, 0x34]) as never)
+    try {
+      alice.send([new File([bytes(CHUNK_SIZE + 5, 4) as BlobPart], 'a1.bin'), new File(['a2'], 'a2.txt')])
+      alice.send([new File([bytes(30, 5) as BlobPart], 'b1.bin')])
+    } finally {
+      spy.mockRestore()
+    }
+
+    await new Promise<void>((r) => (bob.onchange = () => bob.pending().length === 2 && r()))
+    const [first, second] = bob.pending()
+    expect(first!.id).not.toBe(second!.id)
+    bob.accept(first!.id, memorySink())
+    bob.accept(second!.id, memorySink())
+
+    const received = await settled(bob, 3)
+    const ids = received.map((t) => t.id)
+    expect(new Set(ids).size).toBe(3)
+    const byName = new Map(received.map((t) => [t.name, t]))
+    expect(new Uint8Array(await byName.get('a1.bin')!.blob!.arrayBuffer())).toEqual(bytes(CHUNK_SIZE + 5, 4))
+    expect(await byName.get('a2.txt')!.blob!.text()).toBe('a2')
+    expect(new Uint8Array(await byName.get('b1.bin')!.blob!.arrayBuffer())).toEqual(bytes(30, 5))
+    expect(byName.get('a1.bin')!.batch).toBe(first!.id)
+    expect(byName.get('b1.bin')!.batch).toBe(second!.id)
+
+    const sent = await settled(alice, 3)
+    expect(new Set(sent.map((t) => t.batch)).size).toBe(2)
+    expect(sent.every((t) => t.status === 'done')).toBe(true)
   })
 })
