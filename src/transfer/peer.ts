@@ -370,6 +370,8 @@ export class Peer {
       t.status = 'done'
       this.post({ t: 'ok', id })
     } catch {
+      // Close can fail before the native side cleans up, so abort first to remove any partial file.
+      await inc.sink.abort().catch(() => {})
       t.status = 'failed'
       t.error = 'Could not finish writing the file'
       this.post({ t: 'bad', id })

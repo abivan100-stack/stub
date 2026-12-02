@@ -185,6 +185,30 @@ describe('Peer protocol', () => {
     expect(new Uint8Array(await t!.blob!.arrayBuffer())).toEqual(data)
   })
 
+  it('aborts the sink when its final close fails', async () => {
+    const { alice, bob } = pair()
+    alice.send([new File([bytes(10) as BlobPart], 'x')])
+    const aborted = vi.fn()
+    const flaky: SinkFactory = async (meta) => {
+      const inner = await memorySink()(meta)
+      return {
+        ...inner,
+        close: async () => {
+          throw new Error('disk full')
+        },
+        abort: async () => {
+          aborted()
+          await inner.abort()
+        },
+      }
+    }
+    bob.accept((await offered(bob)).id, flaky)
+    const [t] = await settled(bob, 1)
+    expect(t!.status).toBe('failed')
+    expect(aborted).toHaveBeenCalledOnce()
+    expect((await settled(alice, 1))[0]!.status).toBe('failed')
+  })
+
   it('fails open transfers when the link drops', async () => {
     const { a, alice, bob } = pair()
     alice.send([new File([bytes(10) as BlobPart], 'x')])

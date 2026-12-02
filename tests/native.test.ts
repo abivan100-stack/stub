@@ -4,11 +4,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // and holds the files StubShare hands over.
 const calls: { method: string; data?: string }[] = []
 const sharedList: { uri: string; name: string; type: string; size: number }[] = []
+let failWrite = false
 vi.mock('@capacitor/core', () => ({
   Capacitor: { isNativePlatform: () => true, convertFileSrc: (uri: string) => `http://localhost/_capacitor_file_${uri}` },
   registerPlugin: () => ({
     open: async () => (calls.push({ method: 'open' }), { id: 'f1' }),
-    write: async ({ data }: { data: string }) => void calls.push({ method: 'write', data }),
+    write: async ({ data }: { data: string }) => {
+      if (failWrite) throw new Error('disk full')
+      calls.push({ method: 'write', data })
+    },
     close: async () => (calls.push({ method: 'close' }), { uri: 'content://x', savedTo: 'Download/Stub/a.bin' }),
     abort: async () => void calls.push({ method: 'abort' }),
     take: async () => ({ files: sharedList.splice(0) }),
@@ -37,6 +41,17 @@ describe('native sink', () => {
     calls.length = 0
     const sink = await nativeSink()({ name: 'b', type: '', size: 10 })
     await sink.write(new Uint8Array(10))
+    await sink.abort()
+    expect(calls.map((c) => c.method)).toEqual(['open', 'abort'])
+  })
+
+  it('can still abort after the final flush fails in close', async () => {
+    calls.length = 0
+    const sink = await nativeSink()({ name: 'c', type: '', size: 10 })
+    await sink.write(new Uint8Array(10))
+    failWrite = true
+    await expect(sink.close()).rejects.toThrow('disk full')
+    failWrite = false
     await sink.abort()
     expect(calls.map((c) => c.method)).toEqual(['open', 'abort'])
   })
