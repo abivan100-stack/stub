@@ -15,7 +15,9 @@ Read this first. README.md explains the product and code; this file is the worki
 - After a native or web change, run `npm run build && npx cap sync android`, then `assembleDebug`. Copy the APK to `Stub-debug.apk` in the repo root (git-ignored) and send it to the owner. It installs over the old app because it uses the same debug key from this PC.
 - Pushing to `main` deploys the website to https://stub-black.vercel.app (Vercel, git-connected).
 
-## Status (2026-10-17)
+## Status (2026-12-02)
+
+Engineering skills use GitHub Issues with the default triage labels.
 
 Works on real devices (confirmed by the owner):
 - QR pairing (Send/Receive, WebRTC) on a shared Wi-Fi.
@@ -31,6 +33,8 @@ Open questions / ideas not started:
 - versionCode is still 1 in `android/app/build.gradle`.
 
 ## Recent changes (newest first)
+
+- Configured the engineering skills to use GitHub Issues, default triage labels, and a single-context domain layout.
 
 - Home: 8 px clearance between the "Got a code from a phone?" form and the numbered steps (`.steps` margin-top). Bottom page padding on phones drops to 16 px so the page still fits one screen.
 - Ponytail audit cleanup: removed the unused `workbox-window` dependency, and dropped `export` from symbols only used inside their own file (`FRAME_SIZE`, `fingerprintOf`, `unpack`, `toBase64Url`, `SinkResult`, `FileMeta`).
@@ -63,3 +67,26 @@ Open questions / ideas not started:
 - `6316d75` Phone shows the 6-digit code only after the guest's WebSocket opens (`StubHostServer.relay` calls `pairing.guest`, not `pair`).
 - `085a2c3` Phone codes list only Wi-Fi/hotspot/USB interfaces (an allowlist in `StubHostPlugin.addresses`). The guest retries the relay socket 3 times with a distinct error.
 - `c66b0fa` WebSocket relay through the phone, because WebView WebRTC can't use networks the phone broadcasts.
+
+## Mandatory agent handoff
+
+Before every implementation or review delegation, the lead/planner must:
+
+- Create a separate, task-specific `agent-handoffs/<task-slug>.md` in this project. Keep it concise and self-contained: goal, acceptance criteria, relevant files and constraints, expected deliverable, and reporting format.
+- Delegate with the handoff path and a short prompt. Do not pass the planner conversation, unrelated history, full logs, or broad repository summaries. Tell the worker to read the handoff and inspect only relevant project files.
+- Give the reviewer the same handoff and current diff; request findings with severity and file/line references, without editing.
+- Use separate handoffs for concurrent tasks, and make each handoff accessible to agents using separate checkouts.
+
+## Agent skills
+
+### Issue tracker
+
+Stub uses GitHub Issues. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Stub uses the default triage labels. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Stub uses a single-context layout. See `docs/agents/domain.md`.
