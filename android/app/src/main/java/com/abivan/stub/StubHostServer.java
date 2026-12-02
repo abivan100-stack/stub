@@ -287,12 +287,17 @@ public class StubHostServer {
                 continue; // send to the replacement, or wait for the reconnect
             }
             synchronized (this) {
+                // A frame from a socket that was replaced meanwhile doesn't make the session live, and its thread stops.
+                boolean stillOurs = (phone ? phoneEnd : guestEnd) == from;
                 if (to == (phone ? guestEnd : phoneEnd)) {
-                    if (isData) relayed = true;
-                    return true;
+                    if (isData && stillOurs) relayed = true;
+                    return stillOurs;
                 }
+                if (!stillOurs) return false;
             }
-            // `to` was replaced while we wrote to it: that copy went to a dead socket, so send it again.
+            // `to` was replaced while we wrote to it, so send the frame again to the replacement. This can't
+            // reach the app twice: an end is replaced only by relayLink's retry, which happens only while the
+            // client's own socket never opened, and the client only ever reads from the socket that opened.
             if (!isData) return true;
         }
     }
