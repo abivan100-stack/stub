@@ -232,7 +232,7 @@ public class StubHostServer {
                 }
                 if (first) pairing.guest(got);
             }
-            if (awaitPeer(c, phone, false) != null) pump(c, in, phone);
+            if (awaitPeer(c, phone) != null) pump(c, in, phone);
         } finally {
             endSide(c, phone);
         }
@@ -240,18 +240,14 @@ public class StubHostServer {
 
     /**
      * The other end of the relay, waiting up to a minute for it. Returns null when `self` is no longer
-     * this side's socket (a reconnect replaced it) or when nobody came. With `relaying`, marks the
-     * session as relayed: from then on, one side leaving ends it for both.
+     * this side's socket (a reconnect replaced it) or when nobody came.
      */
-    private Socket awaitPeer(Socket self, boolean phone, boolean relaying) {
+    private Socket awaitPeer(Socket self, boolean phone) {
         long until = System.currentTimeMillis() + 60_000;
         synchronized (this) {
             while ((phone ? phoneEnd : guestEnd) == self) {
                 Socket other = phone ? guestEnd : phoneEnd;
-                if (other != null) {
-                    if (relaying) relayed = true;
-                    return other;
-                }
+                if (other != null) return other;
                 long left = until - System.currentTimeMillis();
                 if (left <= 0) return null;
                 try {
@@ -266,23 +262,38 @@ public class StubHostServer {
     }
 
     /**
-     * Sends one data or close frame to the other end. The other end is looked up for every frame, so a
-     * replaced socket's frames go to its replacement. A write error on an end that was replaced
-     * meanwhile is retried on the replacement; any other write error ends the session. Returns false
-     * when `from` is no longer its side's socket.
+     * Sends one data or close frame to the other end, looked up for every frame so a replaced socket's
+     * frames go to its replacement. The session counts as relayed only once a data frame was written
+     * to the current other end; a close frame never counts. Before that, a write error means the other
+     * end dropped: its slot is freed and this waits for its reconnect. After that, a write error ends
+     * the session. Returns false when `from` is no longer its side's socket or nobody came back.
      */
     private boolean forward(Socket from, boolean phone, boolean fin, int opcode, byte[] data) throws IOException {
+        boolean isData = opcode != 0x8;
         while (true) {
-            Socket to = awaitPeer(from, phone, true);
+            Socket to = awaitPeer(from, phone);
             if (to == null) return false;
             try {
                 writeFrame(to.getOutputStream(), fin, opcode, data);
-                return true;
             } catch (IOException e) {
                 synchronized (this) {
-                    if (to == (phone ? guestEnd : phoneEnd)) throw e;
+                    if (to == (phone ? guestEnd : phoneEnd)) {
+                        if (relayed) throw e; // live session: one side gone ends it for both
+                        if (phone) guestEnd = null;
+                        else phoneEnd = null;
+                    }
+                }
+                closeQuietly(to);
+                continue; // send to the replacement, or wait for the reconnect
+            }
+            synchronized (this) {
+                if (to == (phone ? guestEnd : phoneEnd)) {
+                    if (isData) relayed = true;
+                    return true;
                 }
             }
+            // `to` was replaced while we wrote to it: that copy went to a dead socket, so send it again.
+            if (!isData) return true;
         }
     }
 

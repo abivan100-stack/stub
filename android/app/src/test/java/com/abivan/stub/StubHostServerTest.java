@@ -261,6 +261,22 @@ public class StubHostServerTest {
     }
 
     @Test
+    public void aCloseFrameBeforeAnyDataDoesNotLockTheSession() throws Exception {
+        String token = request("POST", "/__stub/pair", "4821").body;
+        Ws phone = new Ws(server.port(), "role=phone&token=" + token);
+        Ws first = new Ws(server.port(), "role=guest&token=" + token);
+        first.send(0x8, new byte[0]); // the guest's first attempt closes before any data crossed
+        assertEquals(0x8, phone.receive()[0]);
+
+        Ws guest = new Ws(server.port(), "role=guest&token=" + token); // still allowed: nothing was relayed
+        byte[] offer = "{\"t\":\"offer\"}".getBytes(StandardCharsets.UTF_8);
+        guest.send(0x1, offer);
+        Object[] got = phone.receive();
+        assertEquals(0x1, got[0]);
+        assertArrayEquals(offer, (byte[]) got[1]);
+    }
+
+    @Test
     public void afterFramesFlowAReconnectIsRefusedAndADropEndsBothSides() throws Exception {
         String token = request("POST", "/__stub/pair", "4821").body;
         Ws phone = new Ws(server.port(), "role=phone&token=" + token);

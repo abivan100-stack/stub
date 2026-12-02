@@ -39,12 +39,12 @@ Open questions / ideas not started:
   - #10: a chunk the receiver can't save fails the transfer on both sides (`Peer.chunk`). Before, both sides showed Verified with bytes missing.
   - #11: Retry on a file cancelled before the receiver accepted it sends a fresh offer (`Peer.reoffer`), instead of hanging on Checking.
   - #12: web updates wait until Home or the problem screen (`registerType: 'prompt'`, an `$effect` in `App.svelte`), so a new version never reloads a live transfer. Covered by `e2e/sw-update.spec.ts`.
-  - #13: the phone relay lets the token holder reconnect if its socket drops before any frame crosses (`StubHostServer` `awaitPeer`/`forward`/`endSide`). The phone is told about the guest only once.
+  - #13: the phone relay lets the token holder reconnect if its socket drops before any frame crosses (`StubHostServer` `awaitPeer`/`forward`/`endSide`). The phone is told about the guest only once. The session counts as relayed only after a data frame is written to the current other end, so a close frame, or a failed first write to a dead socket, doesn't lock out the reconnect.
   - #14: a failed hotspot switch clears the dead network's QR and refreshes the addresses (`HostFlow.makeHotspot`).
   - #15: a failed final save deletes the partial file (`StubFilesPlugin.discard`; `Peer.endIncoming` aborts the sink).
   - #16: `TransferService.hold` marks the service running at once, so a release right after it isn't dropped. A release stops the service with `stopSelf(startId)`.
   - #17: batch ids are unique within a session (`Peer.newBatchId`).
-  - #18: one unreadable file in an Android share no longer loses the rest (`takeShared` returns `{ files, failed }`).
+  - #18: one unreadable file in an Android share no longer loses the rest (`takeShared` returns `{ files, failed }`). An HTTP error response counts as a failed file, not as its contents.
   - #19: a failed WebRTC answer or offer setup closes its connection and timer at once (`opened()` returns `abort`).
 - Committed `AGENTS.md` (Codex copy of this file, kept in sync) and the bug-audit handoffs in `agent-handoffs/`.
 - Configured the engineering skills to use GitHub Issues, default triage labels, and a single-context domain layout.

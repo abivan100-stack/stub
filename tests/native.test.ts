@@ -78,6 +78,17 @@ describe('takeShared', () => {
     expect(await files[0]!.text()).toContain('a.pdf')
   })
 
+  it('counts an HTTP error response as a failed file, not as its contents', async () => {
+    sharedList.push(entry('a.pdf'), entry('gone.jpg'))
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.endsWith('gone.jpg') ? new Response('Not found', { status: 404 }) : new Response(`data for ${url}`),
+    )
+
+    const { files, failed } = await takeShared()
+    expect(files.map((f) => f.name)).toEqual(['a.pdf'])
+    expect(failed).toEqual(['gone.jpg'])
+  })
+
   it('returns no files and every name when nothing can be read', async () => {
     sharedList.push(entry('a.pdf'), entry('b.jpg'))
     vi.stubGlobal('fetch', async () => {

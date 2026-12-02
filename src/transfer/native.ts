@@ -116,7 +116,10 @@ export async function takeShared(): Promise<{ files: File[]; failed: string[] }>
   // but a native streaming reader is the upgrade if multi-GB shares strain memory.
   const results = await Promise.allSettled(
     files.map(async (f) => {
-      const blob = await (await fetch(Capacitor.convertFileSrc(f.uri))).blob()
+      const r = await fetch(Capacitor.convertFileSrc(f.uri))
+      // An unreadable URI can come back as a 404/500 page; that's a failure, not the file.
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      const blob = await r.blob()
       return new File([blob], f.name, { type: f.type || blob.type })
     }),
   )
