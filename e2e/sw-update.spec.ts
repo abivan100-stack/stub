@@ -57,7 +57,7 @@ test.beforeAll(async () => {
   expect(await readFile(join(dirs.v1, 'sw.js'), 'utf8')).not.toContain('build 2')
 })
 
-test.afterAll(stopServer)
+test.afterEach(stopServer)
 
 test('a new version waits out a live transfer, then takes over on Home', async ({ browser }) => {
   test.setTimeout(180_000)
@@ -113,9 +113,12 @@ test('a new version waits out a live transfer, then takes over on Home', async (
   expect((await readFile(await (await download).path())).equals(data)).toBe(true)
 
   // Back on Home the waiting version takes over: Alice's page reloads once, and v2 controls it.
+  // Wait for the reload itself: evaluating while it is in flight throws "execution context destroyed".
+  const reloaded = alice.waitForEvent('load', { timeout: 30_000 })
   await alice.locator('.done').getByRole('button', { name: 'Disconnect' }).click()
+  await reloaded
   await expect(alice.getByRole('button', { name: /^Send/ })).toBeVisible()
-  await expect.poll(() => alice.evaluate(() => (window as StubWindow).stubAlive ?? false)).toBe(false)
+  expect(await alice.evaluate(() => (window as StubWindow).stubAlive ?? false)).toBe(false)
   await expect
     .poll(() =>
       alice.evaluate(async () => {

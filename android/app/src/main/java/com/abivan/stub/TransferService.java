@@ -80,7 +80,8 @@ public class TransferService extends Service {
             reasons.remove(reason);
             if (REASON_TRANSFER.equals(reason)) lastTransfer = null;
             if (reasons.isEmpty()) {
-                stopSelf();
+                // stopSelf(startId), not stopSelf(): a HOLD queued after this LET_GO must still be handled.
+                stopSelf(startId);
                 return START_NOT_STICKY;
             }
         } else {

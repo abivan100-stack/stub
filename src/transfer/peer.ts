@@ -229,7 +229,7 @@ export class Peer {
     const file = this.files.get(t.id)
     if (!file) return
     this.files.delete(t.id)
-    const batch = randomId()
+    const batch = this.newBatchId()
     t.batch = batch
     t.id = `${batch}-01`
     this.files.set(t.id, file)
