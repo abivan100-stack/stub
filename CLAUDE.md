@@ -63,3 +63,12 @@ Open questions / ideas not started:
 - `6316d75` Phone shows the 6-digit code only after the guest's WebSocket opens (`StubHostServer.relay` calls `pairing.guest`, not `pair`).
 - `085a2c3` Phone codes list only Wi-Fi/hotspot/USB interfaces (an allowlist in `StubHostPlugin.addresses`). The guest retries the relay socket 3 times with a distinct error.
 - `c66b0fa` WebSocket relay through the phone, because WebView WebRTC can't use networks the phone broadcasts.
+
+## Mandatory agent handoff
+
+Before every implementation or review delegation, the lead/planner must:
+
+- Create a separate, task-specific `agent-handoffs/<task-slug>.md` in this project. Keep it concise and self-contained: goal, acceptance criteria, relevant files and constraints, expected deliverable, and reporting format.
+- Delegate with the handoff path and a short prompt. Do not pass the planner conversation, unrelated history, full logs, or broad repository summaries. Tell the worker to read the handoff and inspect only relevant project files.
+- Give the reviewer the same handoff and current diff; request findings with severity and file/line references, without editing.
+- Use separate handoffs for concurrent tasks, and make each handoff accessible to agents using separate checkouts.
