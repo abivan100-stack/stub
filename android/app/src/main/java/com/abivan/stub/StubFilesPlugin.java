@@ -105,6 +105,7 @@ public class StubFilesPlugin extends Plugin {
                 r.put("savedTo", t.uri != null ? "Download/" + FOLDER + "/" + t.name : "Stub's app folder: " + t.name);
                 call.resolve(r);
             } catch (Exception e) {
+                discard(t);
                 call.reject("Could not finish saving the file", e);
             }
         });
@@ -114,16 +115,23 @@ public class StubFilesPlugin extends Plugin {
     public void abort(PluginCall call) {
         Target t = open.remove(call.getString("id", ""));
         io.execute(() -> {
-            if (t != null) {
-                try {
-                    t.out.close();
-                } catch (Exception ignored) {
-                }
-                if (t.uri != null) resolver().delete(t.uri, null, null);
-                if (t.file != null) t.file.delete();
-            }
+            if (t != null) discard(t);
             call.resolve();
         });
+    }
+
+    /** Closes and removes a half-written file, so no partial pending row or file is left behind. */
+    private void discard(Target t) {
+        try {
+            t.out.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (t.uri != null) resolver().delete(t.uri, null, null);
+            if (t.file != null) t.file.delete();
+        } catch (Exception ignored) {
+            // Never let cleanup stop the caller from getting its resolve or reject.
+        }
     }
 
     /** Hands a saved file to whichever app the user picks (Gallery, a PDF viewer, ...). */

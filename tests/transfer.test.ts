@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CHUNK_SIZE, chunkCount, packChunk, readChunks, rootHash, sha256, unpackChunk } from '../src/transfer/chunk'
 import { Peer, FINISHED, type Ticket } from '../src/transfer/peer'
-import { memorySink } from '../src/transfer/sink'
+import { memorySink, type SinkFactory } from '../src/transfer/sink'
 
 function bytes(n: number, seed = 1): Uint8Array {
   const b = new Uint8Array(n)
@@ -139,6 +139,30 @@ describe('Peer protocol', () => {
     bob.retry(t!)
     await new Promise<void>((r) => (bob.onchange = () => t!.status === 'done' && r()))
     expect(new Uint8Array(await t!.blob!.arrayBuffer())).toEqual(bytes(5000))
+  })
+
+  it('aborts the sink when its final close fails', async () => {
+    const { alice, bob } = pair()
+    alice.send([new File([bytes(10) as BlobPart], 'x')])
+    const aborted = vi.fn()
+    const flaky: SinkFactory = async (meta) => {
+      const inner = await memorySink()(meta)
+      return {
+        ...inner,
+        close: async () => {
+          throw new Error('disk full')
+        },
+        abort: async () => {
+          aborted()
+          await inner.abort()
+        },
+      }
+    }
+    bob.accept((await offered(bob)).id, flaky)
+    const [t] = await settled(bob, 1)
+    expect(t!.status).toBe('failed')
+    expect(aborted).toHaveBeenCalledOnce()
+    expect((await settled(alice, 1))[0]!.status).toBe('failed')
   })
 
   it('fails open transfers when the link drops', async () => {
