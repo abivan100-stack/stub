@@ -52,8 +52,13 @@ function gathered(pc: RTCPeerConnection): Promise<void> {
   })
 }
 
-function opened(pc: RTCPeerConnection, channel: Promise<RTCDataChannel>): Promise<Link> {
-  return new Promise((resolve, reject) => {
+/**
+ * `abort()` tears the attempt down at once (timer cleared, connection closed). Callers use it when
+ * setup fails before the link is handed out, so a retry never sees a half-alive attempt.
+ */
+function opened(pc: RTCPeerConnection, channel: Promise<RTCDataChannel>): { link: Promise<Link>; abort(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const link = new Promise<Link>((resolve, reject) => {
     const fail = (e: PairingError) => {
       e.detail = [
         `This device: ${candidateList(pc.localDescription?.sdp)}`,
@@ -64,7 +69,7 @@ function opened(pc: RTCPeerConnection, channel: Promise<RTCDataChannel>): Promis
       pc.close()
       reject(e)
     }
-    const timer = setTimeout(() => fail(new PairingError('timeout')), CONNECT_TIMEOUT_MS)
+    timer = setTimeout(() => fail(new PairingError('timeout')), CONNECT_TIMEOUT_MS)
     pc.addEventListener('connectionstatechange', () => {
       if (pc.connectionState === 'failed') fail(new PairingError('network'))
     })
@@ -78,6 +83,14 @@ function opened(pc: RTCPeerConnection, channel: Promise<RTCDataChannel>): Promis
       else ch.addEventListener('open', ready, { once: true })
     })
   })
+  // Closing pc ends the connection, so its state listener never fires again. Only the timer needs clearing.
+  return {
+    link,
+    abort() {
+      clearTimeout(timer)
+      pc.close()
+    },
+  }
 }
 
 async function decode(payload: string, want: RTCSdpType): Promise<RTCSessionDescriptionInit> {
@@ -124,9 +137,14 @@ export async function createOffer(): Promise<Offer> {
     payload: await encodeDescription(pc.localDescription!),
     async complete(answer) {
       const desc = await decode(answer, 'answer')
-      const link = opened(pc, Promise.resolve(channel))
-      await pc.setRemoteDescription(desc)
-      return link
+      const attempt = opened(pc, Promise.resolve(channel))
+      try {
+        await pc.setRemoteDescription(desc)
+      } catch (e) {
+        attempt.abort()
+        throw e
+      }
+      return attempt.link
     },
     cancel: () => pc.close(),
   }
@@ -150,10 +168,16 @@ export async function acceptOffer(offer: string): Promise<Answer> {
       resolve(e.channel)
     })
   })
-  const link = opened(pc, channel)
-  link.catch(() => {}) // the caller sees the rejection through `link`
-  await pc.setRemoteDescription(desc)
-  await pc.setLocalDescription(await pc.createAnswer())
-  await gathered(pc)
-  return { payload: await encodeDescription(pc.localDescription!), link, cancel: () => pc.close() }
+  const attempt = opened(pc, channel)
+  attempt.link.catch(() => {}) // the caller sees the rejection through `link`
+  try {
+    await pc.setRemoteDescription(desc)
+    await pc.setLocalDescription(await pc.createAnswer())
+    await gathered(pc)
+    const payload = await encodeDescription(pc.localDescription!)
+    return { payload, link: attempt.link, cancel: () => pc.close() }
+  } catch (e) {
+    attempt.abort()
+    throw e
+  }
 }
