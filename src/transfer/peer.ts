@@ -341,8 +341,12 @@ export class Peer {
     if (index !== inc.hashes.length || !sameBytes(await sha256(data as BufferSource), hash)) {
       return this.failIncoming(`Piece ${index + 1} arrived damaged`)
     }
+    try {
+      await inc.sink.write(data)
+    } catch {
+      return this.failIncoming('Couldn’t save this file. Is the device out of space?')
+    }
     inc.hashes.push(hash)
-    await inc.sink.write(data)
     this.progress(inc.ticket, data.byteLength)
   }
 

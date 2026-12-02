@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CHUNK_SIZE, chunkCount, packChunk, readChunks, rootHash, sha256, unpackChunk } from '../src/transfer/chunk'
 import { Peer, FINISHED, type Ticket } from '../src/transfer/peer'
-import { memorySink } from '../src/transfer/sink'
+import { memorySink, type SinkFactory } from '../src/transfer/sink'
 
 function bytes(n: number, seed = 1): Uint8Array {
   const b = new Uint8Array(n)
@@ -86,6 +86,14 @@ async function offered(peer: Peer) {
   return peer.pending()[0]!
 }
 
+function until(peer: Peer, ok: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => ok() && resolve()
+    peer.onchange = check
+    check()
+  })
+}
+
 describe('Peer protocol', () => {
   it('sends a queue of files that arrive verified and identical', async () => {
     const { alice, bob } = pair()
@@ -139,6 +147,42 @@ describe('Peer protocol', () => {
     bob.retry(t!)
     await new Promise<void>((r) => (bob.onchange = () => t!.status === 'done' && r()))
     expect(new Uint8Array(await t!.blob!.arrayBuffer())).toEqual(bytes(5000))
+  })
+
+  it('fails the transfer when a received chunk cannot be saved, then recovers on retry', async () => {
+    const { alice, bob } = pair()
+    const data = bytes(CHUNK_SIZE * 3 + 17, 5)
+    alice.send([new File([data as BlobPart], 'big.bin')])
+
+    // The second write ever attempted rejects once, like a full disk; later writes succeed.
+    let writes = 0
+    const abort = vi.fn(async () => {})
+    const healthy = memorySink()
+    const flaky: SinkFactory = async (meta) => {
+      const sink = await healthy(meta)
+      return {
+        ...sink,
+        async write(chunk) {
+          if (++writes === 2) throw new Error('disk full')
+          return sink.write(chunk)
+        },
+        abort,
+      }
+    }
+    bob.accept((await offered(bob)).id, flaky)
+
+    const [t] = await settled(bob, 1)
+    expect(t!.status).toBe('failed')
+    expect(t!.error).toBe('Couldn’t save this file. Is the device out of space?')
+    expect(abort).toHaveBeenCalledTimes(1)
+    const sent = alice.tickets[0]!
+    await until(alice, () => FINISHED.includes(sent.status))
+    expect(sent.status).toBe('failed')
+
+    bob.retry(t!)
+    await until(bob, () => t!.status === 'done')
+    await until(alice, () => sent.status === 'done')
+    expect(new Uint8Array(await t!.blob!.arrayBuffer())).toEqual(data)
   })
 
   it('fails open transfers when the link drops', async () => {
