@@ -35,7 +35,10 @@
   let shared = $state.raw<File[]>([])
   const collectShared = () =>
     takeShared()
-      .then((f) => f.length && (shared = [...shared, ...f]))
+      .then(({ files: f, failed }) => {
+        if (f.length) shared = [...shared, ...f]
+        if (failed.length) alert(f.length ? `Couldn't read: ${failed.join(', ')}` : "Couldn't read any of the shared files.")
+      })
       .catch((e) => alert(`Couldn't read the shared file. ${e instanceof Error ? e.message : ''}`))
   collectShared()
   onShared(collectShared)

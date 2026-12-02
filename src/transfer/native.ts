@@ -103,19 +103,26 @@ interface StubShare {
 
 const share = registerPlugin<StubShare>('StubShare')
 
-/** Files shared into Stub since the last call, as ordinary File objects. Empty on the web. */
-export async function takeShared(): Promise<File[]> {
-  if (!isNative) return []
+/**
+ * Files shared into Stub since the last call, as ordinary File objects. `failed` lists the names of
+ * shared files that could not be read; the native side has already cleared them, so they can't be retried.
+ * Empty on the web.
+ */
+export async function takeShared(): Promise<{ files: File[]; failed: string[] }> {
+  if (!isNative) return { files: [], failed: [] }
   const { files } = await share.take()
   // Capacitor serves content:// URIs from its local server, so fetch can read them.
   // ponytail: each file becomes a Blob before sending; Chromium spills large blobs to disk,
   // but a native streaming reader is the upgrade if multi-GB shares strain memory.
-  return Promise.all(
+  const results = await Promise.allSettled(
     files.map(async (f) => {
       const blob = await (await fetch(Capacitor.convertFileSrc(f.uri))).blob()
       return new File([blob], f.name, { type: f.type || blob.type })
     }),
   )
+  const out: { files: File[]; failed: string[] } = { files: [], failed: [] }
+  results.forEach((r, i) => (r.status === 'fulfilled' ? out.files.push(r.value) : out.failed.push(files[i]!.name)))
+  return out
 }
 
 /** Runs `fn` whenever files are shared while Stub is already open. */
