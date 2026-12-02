@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CHUNK_SIZE, chunkCount, packChunk, readChunks, rootHash, sha256, unpackChunk } from '../src/transfer/chunk'
 import { Peer, FINISHED, type Ticket } from '../src/transfer/peer'
-import { memorySink } from '../src/transfer/sink'
+import { memorySink, type SinkFactory } from '../src/transfer/sink'
 
 function bytes(n: number, seed = 1): Uint8Array {
   const b = new Uint8Array(n)
@@ -86,6 +86,14 @@ async function offered(peer: Peer) {
   return peer.pending()[0]!
 }
 
+function until(peer: Peer, ok: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => ok() && resolve()
+    peer.onchange = check
+    check()
+  })
+}
+
 describe('Peer protocol', () => {
   it('sends a queue of files that arrive verified and identical', async () => {
     const { alice, bob } = pair()
@@ -141,6 +149,66 @@ describe('Peer protocol', () => {
     expect(new Uint8Array(await t!.blob!.arrayBuffer())).toEqual(bytes(5000))
   })
 
+  it('fails the transfer when a received chunk cannot be saved, then recovers on retry', async () => {
+    const { alice, bob } = pair()
+    const data = bytes(CHUNK_SIZE * 3 + 17, 5)
+    alice.send([new File([data as BlobPart], 'big.bin')])
+
+    // The second write ever attempted rejects once, like a full disk; later writes succeed.
+    let writes = 0
+    const abort = vi.fn(async () => {})
+    const healthy = memorySink()
+    const flaky: SinkFactory = async (meta) => {
+      const sink = await healthy(meta)
+      return {
+        ...sink,
+        async write(chunk) {
+          if (++writes === 2) throw new Error('disk full')
+          return sink.write(chunk)
+        },
+        abort,
+      }
+    }
+    bob.accept((await offered(bob)).id, flaky)
+
+    const [t] = await settled(bob, 1)
+    expect(t!.status).toBe('failed')
+    expect(t!.error).toBe('Couldn’t save this file. Is the device out of space?')
+    expect(abort).toHaveBeenCalledTimes(1)
+    const sent = alice.tickets[0]!
+    await until(alice, () => FINISHED.includes(sent.status))
+    expect(sent.status).toBe('failed')
+
+    bob.retry(t!)
+    await until(bob, () => t!.status === 'done')
+    await until(alice, () => sent.status === 'done')
+    expect(new Uint8Array(await t!.blob!.arrayBuffer())).toEqual(data)
+  })
+
+  it('aborts the sink when its final close fails', async () => {
+    const { alice, bob } = pair()
+    alice.send([new File([bytes(10) as BlobPart], 'x')])
+    const aborted = vi.fn()
+    const flaky: SinkFactory = async (meta) => {
+      const inner = await memorySink()(meta)
+      return {
+        ...inner,
+        close: async () => {
+          throw new Error('disk full')
+        },
+        abort: async () => {
+          aborted()
+          await inner.abort()
+        },
+      }
+    }
+    bob.accept((await offered(bob)).id, flaky)
+    const [t] = await settled(bob, 1)
+    expect(t!.status).toBe('failed')
+    expect(aborted).toHaveBeenCalledOnce()
+    expect((await settled(alice, 1))[0]!.status).toBe('failed')
+  })
+
   it('fails open transfers when the link drops', async () => {
     const { a, alice, bob } = pair()
     alice.send([new File([bytes(10) as BlobPart], 'x')])
@@ -150,5 +218,98 @@ describe('Peer protocol', () => {
     expect(t!.status).toBe('failed')
     expect(t!.error).toBe('Connection lost')
     expect(alice.connected).toBe(false)
+  })
+
+  it('keeps two batches apart when the id generator repeats a value', async () => {
+    const { alice, bob } = pair()
+    // First two candidate ids collide; the third differs.
+    const fill = (v: number[]) => (arr: ArrayBufferView) => {
+      new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength).set(v)
+      return arr
+    }
+    const spy = vi.spyOn(crypto, 'getRandomValues')
+    spy
+      .mockImplementationOnce(fill([0xab, 0xcd]) as never)
+      .mockImplementationOnce(fill([0xab, 0xcd]) as never)
+      .mockImplementationOnce(fill([0x12, 0x34]) as never)
+    try {
+      alice.send([new File([bytes(CHUNK_SIZE + 5, 4) as BlobPart], 'a1.bin'), new File(['a2'], 'a2.txt')])
+      alice.send([new File([bytes(30, 5) as BlobPart], 'b1.bin')])
+    } finally {
+      spy.mockRestore()
+    }
+
+    await new Promise<void>((r) => (bob.onchange = () => bob.pending().length === 2 && r()))
+    const [first, second] = bob.pending()
+    expect(first!.id).not.toBe(second!.id)
+    bob.accept(first!.id, memorySink())
+    bob.accept(second!.id, memorySink())
+
+    const received = await settled(bob, 3)
+    const ids = received.map((t) => t.id)
+    expect(new Set(ids).size).toBe(3)
+    const byName = new Map(received.map((t) => [t.name, t]))
+    expect(new Uint8Array(await byName.get('a1.bin')!.blob!.arrayBuffer())).toEqual(bytes(CHUNK_SIZE + 5, 4))
+    expect(await byName.get('a2.txt')!.blob!.text()).toBe('a2')
+    expect(new Uint8Array(await byName.get('b1.bin')!.blob!.arrayBuffer())).toEqual(bytes(30, 5))
+    expect(byName.get('a1.bin')!.batch).toBe(first!.id)
+    expect(byName.get('b1.bin')!.batch).toBe(second!.id)
+
+    const sent = await settled(alice, 3)
+    expect(new Set(sent.map((t) => t.batch)).size).toBe(2)
+    expect(sent.every((t) => t.status === 'done')).toBe(true)
+  })
+
+  // Cancel a file before the receiver accepts it, then bring it back.
+  async function cancelBeforeAccept(alice: Peer, bob: Peer, data: Uint8Array) {
+    alice.send([new File([data as BlobPart], 'x.bin')])
+    const first = await offered(bob)
+    alice.cancel(alice.tickets[0]!)
+    await new Promise<void>((r) => {
+      const check = () => bob.tickets[0]?.status === 'cancelled' && r()
+      bob.onchange = check
+      check()
+    })
+    return first
+  }
+
+  it('re-offers a file cancelled before acceptance, and sends it once accepted', async () => {
+    const { alice, bob } = pair()
+    const data = bytes(CHUNK_SIZE + 5, 4)
+    const first = await cancelBeforeAccept(alice, bob, data)
+
+    alice.retry(alice.tickets[0]!)
+    const second = await offered(bob)
+    expect(second.id).not.toBe(first.id)
+    bob.accept(second.id, memorySink())
+
+    const got = (await settled(bob, 2)).find((t) => t.id === second.tickets[0]!.id)!
+    expect(got.status).toBe('done')
+    expect(new Uint8Array(await got.blob!.arrayBuffer())).toEqual(data)
+    expect((await settled(alice, 1))[0]!.status).toBe('done')
+  })
+
+  it('ends as declined when the receiver declines the fresh offer', async () => {
+    const { alice, bob } = pair()
+    await cancelBeforeAccept(alice, bob, bytes(10))
+
+    alice.retry(alice.tickets[0]!)
+    bob.decline((await offered(bob)).id)
+    expect((await settled(alice, 1))[0]!.status).toBe('declined')
+  })
+
+  it('re-offers when the receiver retries a file cancelled before acceptance', async () => {
+    const { alice, bob } = pair()
+    const data = bytes(20, 6)
+    await cancelBeforeAccept(alice, bob, data)
+
+    bob.retry(bob.tickets[0]!)
+    const again = await offered(bob)
+    bob.accept(again.id, memorySink())
+
+    const got = (await settled(bob, 2)).find((t) => t.id === again.tickets[0]!.id)!
+    expect(got.status).toBe('done')
+    expect(new Uint8Array(await got.blob!.arrayBuffer())).toEqual(data)
+    expect((await settled(alice, 1))[0]!.status).toBe('done')
   })
 })

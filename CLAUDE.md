@@ -26,6 +26,7 @@ Works on real devices (confirmed by the owner):
 Not yet confirmed on hardware:
 - Stub's **Make a hotspot**. It now starts a regular local-only hotspot first, because Windows refuses `DIRECT-` Wi-Fi Direct networks. The owner hit that error before the change.
 - NFC tap-to-pair, Wi-Fi Direct, background transfers over 1 GB.
+- Bug-audit fixes #10–#19 (covered by unit, JVM and e2e tests). These still need a device check: #14 (a failed hotspot switch clears the stale Wi-Fi QR and address), #15 (no partial file left in Download/Stub when the final save fails), and #16 (the transfer notification clears after a tiny file; the hotspot notification stays).
 
 Open questions / ideas not started:
 - If a laptop can't see the local-only hotspot, the phone may have put it on 6 GHz. Ask for the band shown on the phone.
@@ -34,6 +35,17 @@ Open questions / ideas not started:
 
 ## Recent changes (newest first)
 
+- Bug-audit fixes (issues #10–#19):
+  - #10: a chunk the receiver can't save fails the transfer on both sides (`Peer.chunk`). Before, both sides showed Verified with bytes missing.
+  - #11: Retry on a file cancelled before the receiver accepted it sends a fresh offer (`Peer.reoffer`), instead of hanging on Checking.
+  - #12: web updates wait until Home or the problem screen (`registerType: 'prompt'`, an `$effect` in `App.svelte`), so a new version never reloads a live transfer. Covered by `e2e/sw-update.spec.ts`.
+  - #13: the phone relay lets the token holder reconnect if its socket drops before any frame crosses (`StubHostServer` `awaitPeer`/`forward`/`endSide`). The phone is told about the guest only once. The session counts as relayed only after a data frame is written to the current other end, so a close frame, or a failed first write to a dead socket, doesn't lock out the reconnect. A frame from a socket that was replaced mid-write doesn't count either.
+  - #14: a failed hotspot switch clears the dead network's QR and refreshes the addresses (`HostFlow.makeHotspot`).
+  - #15: a failed final save deletes the partial file (`StubFilesPlugin.discard`; `Peer.endIncoming` aborts the sink).
+  - #16: `TransferService.hold` marks the service running at once, so a release right after it isn't dropped. A release stops the service with `stopSelf(startId)`.
+  - #17: batch ids are unique within a session (`Peer.newBatchId`).
+  - #18: one unreadable file in an Android share no longer loses the rest (`takeShared` returns `{ files, failed }`). An HTTP error response counts as a failed file, not as its contents.
+  - #19: a failed WebRTC answer or offer setup closes its connection and timer at once (`opened()` returns `abort`).
 - Committed `AGENTS.md` (Codex copy of this file, kept in sync) and the bug-audit handoffs in `agent-handoffs/`.
 - Configured the engineering skills to use GitHub Issues, default triage labels, and a single-context domain layout.
 - Home: 8 px clearance between the "Got a code from a phone?" form and the numbered steps (`.steps` margin-top). Bottom page padding on phones drops to 16 px so the page still fits one screen.

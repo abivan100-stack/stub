@@ -25,13 +25,20 @@
   const native = Capacitor.isNativePlatform()
   let offlineReady = $state(native || !!navigator.serviceWorker?.controller)
 
-  if (!native) registerSW({ immediate: true, onOfflineReady: () => (offlineReady = true) })
+  // A new version waits here; it only takes over on the Home or problem screen, never mid-pairing or mid-transfer.
+  let updateReady = $state(false)
+  const updateSW = native
+    ? undefined
+    : registerSW({ immediate: true, onOfflineReady: () => (offlineReady = true), onNeedRefresh: () => (updateReady = true) })
 
   // Files from Android's share sheet wait here until a connection is open, then go to the Send prompt.
   let shared = $state.raw<File[]>([])
   const collectShared = () =>
     takeShared()
-      .then((f) => f.length && (shared = [...shared, ...f]))
+      .then(({ files: f, failed }) => {
+        if (f.length) shared = [...shared, ...f]
+        if (failed.length) alert(f.length ? `Couldn't read: ${failed.join(', ')}` : "Couldn't read any of the shared files.")
+      })
       .catch((e) => alert(`Couldn't read the shared file. ${e instanceof Error ? e.message : ''}`))
   collectShared()
   onShared(collectShared)
@@ -69,6 +76,10 @@
     window.scrollTo(0, 0)
     document.title = view === 'transfer' ? 'Stub, connected' : 'Stub'
     void view
+  })
+
+  $effect(() => {
+    if (updateReady && (view === 'home' || view === 'problem')) updateSW?.(true)
   })
 </script>
 

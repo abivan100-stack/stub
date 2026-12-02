@@ -1,18 +1,25 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-// Stand-in for the Android StubFiles plugin: records what the sink sends across the bridge.
+// Stand-in for the Android plugins: records what the sink sends across the bridge,
+// and holds the files StubShare hands over.
 const calls: { method: string; data?: string }[] = []
+const sharedList: { uri: string; name: string; type: string; size: number }[] = []
+let failWrite = false
 vi.mock('@capacitor/core', () => ({
-  Capacitor: { isNativePlatform: () => true },
+  Capacitor: { isNativePlatform: () => true, convertFileSrc: (uri: string) => `http://localhost/_capacitor_file_${uri}` },
   registerPlugin: () => ({
     open: async () => (calls.push({ method: 'open' }), { id: 'f1' }),
-    write: async ({ data }: { data: string }) => void calls.push({ method: 'write', data }),
+    write: async ({ data }: { data: string }) => {
+      if (failWrite) throw new Error('disk full')
+      calls.push({ method: 'write', data })
+    },
     close: async () => (calls.push({ method: 'close' }), { uri: 'content://x', savedTo: 'Download/Stub/a.bin' }),
     abort: async () => void calls.push({ method: 'abort' }),
+    take: async () => ({ files: sharedList.splice(0) }),
   }),
 }))
 
-const { nativeSink } = await import('../src/transfer/native')
+const { nativeSink, takeShared } = await import('../src/transfer/native')
 
 describe('native sink', () => {
   it('batches chunks into ~1 MB writes and delivers every byte in order', async () => {
@@ -36,5 +43,58 @@ describe('native sink', () => {
     await sink.write(new Uint8Array(10))
     await sink.abort()
     expect(calls.map((c) => c.method)).toEqual(['open', 'abort'])
+  })
+
+  it('can still abort after the final flush fails in close', async () => {
+    calls.length = 0
+    const sink = await nativeSink()({ name: 'c', type: '', size: 10 })
+    await sink.write(new Uint8Array(10))
+    failWrite = true
+    await expect(sink.close()).rejects.toThrow('disk full')
+    failWrite = false
+    await sink.abort()
+    expect(calls.map((c) => c.method)).toEqual(['open', 'abort'])
+  })
+})
+
+describe('takeShared', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    sharedList.length = 0
+  })
+
+  const entry = (name: string) => ({ uri: `content://media/${name}`, name, type: 'application/octet-stream', size: 1 })
+
+  it('keeps readable files once and names the unreadable ones', async () => {
+    sharedList.push(entry('a.pdf'), entry('b.jpg'), entry('c.txt'))
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('b.jpg')) throw new TypeError('Failed to fetch')
+      return new Response(`data for ${url}`)
+    })
+
+    const { files, failed } = await takeShared()
+    expect(files.map((f) => f.name)).toEqual(['a.pdf', 'c.txt'])
+    expect(failed).toEqual(['b.jpg'])
+    expect(await files[0]!.text()).toContain('a.pdf')
+  })
+
+  it('counts an HTTP error response as a failed file, not as its contents', async () => {
+    sharedList.push(entry('a.pdf'), entry('gone.jpg'))
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.endsWith('gone.jpg') ? new Response('Not found', { status: 404 }) : new Response(`data for ${url}`),
+    )
+
+    const { files, failed } = await takeShared()
+    expect(files.map((f) => f.name)).toEqual(['a.pdf'])
+    expect(failed).toEqual(['gone.jpg'])
+  })
+
+  it('returns no files and every name when nothing can be read', async () => {
+    sharedList.push(entry('a.pdf'), entry('b.jpg'))
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('Failed to fetch')
+    })
+
+    expect(await takeShared()).toEqual({ files: [], failed: ['a.pdf', 'b.jpg'] })
   })
 })
