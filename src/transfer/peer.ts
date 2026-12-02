@@ -90,10 +90,17 @@ export class Peer {
     ch.addEventListener('close', () => this.serial(() => this.closed()))
   }
 
+  /** A 4-hex batch id that no ticket in either direction already uses. Used by send() and any re-offer path. */
+  private newBatchId(): string {
+    let id = randomId()
+    while (this.tickets.some((t) => t.batch === id)) id = randomId()
+    return id
+  }
+
   /** Offer files to the other side. They show up as "waiting" until accepted. */
   send(files: File[]): void {
     if (!files.length || !this.connected) return
-    const batch = randomId()
+    const batch = this.newBatchId()
     const tickets = files.map((f, i): Ticket => {
       const t = this.ticket(`${batch}-${String(i + 1).padStart(2, '0')}`, batch, 'out', f.name, f.size, f.type)
       t.status = 'waiting'
