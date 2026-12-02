@@ -67,9 +67,11 @@ public class StubHostServer {
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private int wrongPins = 0;
     private String token = null; // set once a device has paired
-    // The two ends of the relay, once connected. Guarded by `this`.
+    // The two ends of the relay, once connected, and whether a frame has crossed yet. Guarded by `this`.
     private Socket phoneEnd = null;
     private Socket guestEnd = null;
+    private boolean relayed = false;
+    private boolean guestAnnounced = false;
 
     public StubHostServer(int port, String pin, Assets assets, Pairing pairing) throws IOException {
         this.pin = pin;
@@ -196,54 +198,113 @@ public class StubHostServer {
         String got = param(query, "token");
         boolean phone = "phone".equals(role);
         synchronized (this) {
-            boolean ok = token != null && token.equals(got)
-                && (phone ? phoneEnd == null && c.getInetAddress().isLoopbackAddress() : "guest".equals(role) && guestEnd == null);
+            boolean ok = token != null && token.equals(got) && !relayed
+                && (phone ? c.getInetAddress().isLoopbackAddress() : "guest".equals(role));
             if (!ok) {
                 send(c, 403, "text/plain", bytes("Not allowed"));
                 return;
             }
-            // Claim the slot now, so a second guest can't race in during the handshake.
+            // Claim the slot now, so a second guest can't race in during the handshake. Until a frame
+            // has crossed, the token holder's reconnect replaces a socket that dropped (or is stale).
+            Socket stale = phone ? phoneEnd : guestEnd;
             if (phone) phoneEnd = c;
             else guestEnd = c;
+            closeQuietly(stale);
             notifyAll();
         }
-        OutputStream out = c.getOutputStream();
-        out.write(bytes("HTTP/1.1 101 Switching Protocols\r\n"
-            + "Upgrade: websocket\r\n"
-            + "Connection: Upgrade\r\n"
-            + "Sec-WebSocket-Accept: " + acceptKey(key) + "\r\n\r\n"));
-        out.flush();
-        c.setSoTimeout(0); // a transfer can sit idle while the user picks files
-        c.setTcpNoDelay(true);
-        // Tell the phone only now, so its screen shows "Check the code" once this device is really
-        // linked, not when the PIN matched (the other device's socket can still fail after that).
-        if (!phone) pairing.guest(got);
-
-        Socket other;
-        synchronized (this) {
-            long until = System.currentTimeMillis() + 60_000;
-            while ((other = phone ? guestEnd : phoneEnd) == null) {
-                long left = until - System.currentTimeMillis();
-                if (left <= 0) break;
-                try {
-                    wait(left);
-                } catch (InterruptedException e) {
-                    return;
-                }
-            }
-        }
         try {
-            if (other == null) return; // the other side never arrived
-            pump(c, in, other);
+            OutputStream out = c.getOutputStream();
+            out.write(bytes("HTTP/1.1 101 Switching Protocols\r\n"
+                + "Upgrade: websocket\r\n"
+                + "Connection: Upgrade\r\n"
+                + "Sec-WebSocket-Accept: " + acceptKey(key) + "\r\n\r\n"));
+            out.flush();
+            c.setSoTimeout(0); // a transfer can sit idle while the user picks files
+            c.setTcpNoDelay(true);
+            // Tell the phone only once, for the first guest that gets here, so a reconnect doesn't make
+            // it open a second socket. It is told only now, so its screen shows "Check the code" once
+            // this device is really linked, not when the PIN matched.
+            if (!phone) {
+                boolean first;
+                synchronized (this) {
+                    first = !guestAnnounced;
+                    guestAnnounced = true;
+                }
+                if (first) pairing.guest(got);
+            }
+            if (awaitPeer(c, phone, false) != null) pump(c, in, phone);
         } finally {
-            closeQuietly(other); // one side gone: end the session for both
+            endSide(c, phone);
         }
     }
 
-    /** Copies every frame from `from` to `to` (unmasked, as servers must send), until either side closes. */
-    private static void pump(Socket from, InputStream in, Socket to) throws IOException {
+    /**
+     * The other end of the relay, waiting up to a minute for it. Returns null when `self` is no longer
+     * this side's socket (a reconnect replaced it) or when nobody came. With `relaying`, marks the
+     * session as relayed: from then on, one side leaving ends it for both.
+     */
+    private Socket awaitPeer(Socket self, boolean phone, boolean relaying) {
+        long until = System.currentTimeMillis() + 60_000;
+        synchronized (this) {
+            while ((phone ? phoneEnd : guestEnd) == self) {
+                Socket other = phone ? guestEnd : phoneEnd;
+                if (other != null) {
+                    if (relaying) relayed = true;
+                    return other;
+                }
+                long left = until - System.currentTimeMillis();
+                if (left <= 0) return null;
+                try {
+                    wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * Sends one data or close frame to the other end. The other end is looked up for every frame, so a
+     * replaced socket's frames go to its replacement. A write error on an end that was replaced
+     * meanwhile is retried on the replacement; any other write error ends the session. Returns false
+     * when `from` is no longer its side's socket.
+     */
+    private boolean forward(Socket from, boolean phone, boolean fin, int opcode, byte[] data) throws IOException {
+        while (true) {
+            Socket to = awaitPeer(from, phone, true);
+            if (to == null) return false;
+            try {
+                writeFrame(to.getOutputStream(), fin, opcode, data);
+                return true;
+            } catch (IOException e) {
+                synchronized (this) {
+                    if (to == (phone ? guestEnd : phoneEnd)) throw e;
+                }
+            }
+        }
+    }
+
+    /**
+     * Runs when one side's relay ends. Before any frame has crossed, a dropped side only frees its slot,
+     * so a reconnect can take over. After that, one side gone ends the session for both. A socket that
+     * was already replaced does nothing: the replacement owns the session now.
+     */
+    private void endSide(Socket c, boolean phone) {
+        Socket toClose = null;
+        synchronized (this) {
+            if ((phone ? phoneEnd : guestEnd) != c) return;
+            if (relayed) toClose = phone ? guestEnd : phoneEnd;
+            else if (phone) phoneEnd = null;
+            else guestEnd = null;
+        }
+        closeQuietly(toClose);
+    }
+
+    /** Copies every frame from `from` to its other end (unmasked, as servers must send), until either side closes. */
+    private void pump(Socket from, InputStream in, boolean phone) throws IOException {
         OutputStream self = from.getOutputStream();
-        OutputStream peer = to.getOutputStream();
         while (true) {
             int b0 = in.read();
             if (b0 < 0) return;
@@ -265,10 +326,10 @@ public class StubHostServer {
             if (opcode == 0x9) { // ping: answer it ourselves
                 writeFrame(self, true, 0xA, data);
             } else if (opcode == 0x8) { // close: pass it on, then stop
-                writeFrame(peer, true, 0x8, data);
+                forward(from, phone, true, 0x8, data);
                 return;
             } else if (opcode != 0xA) {
-                writeFrame(peer, fin, opcode, data);
+                if (!forward(from, phone, fin, opcode, data)) return;
             }
         }
     }

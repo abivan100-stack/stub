@@ -227,11 +227,50 @@ public class StubHostServerTest {
     }
 
     @Test
-    public void refusesWrongTokensAndASecondGuest() throws Exception {
+    public void refusesWrongTokensAndLetsTheTokenHolderReplaceAStaleGuest() throws Exception {
         String token = request("POST", "/__stub/pair", "4821").body;
         expectRefused("role=guest&token=00000000000000000000000000000000");
-        new Ws(server.port(), "role=guest&token=" + token);
-        expectRefused("role=guest&token=" + token); // the guest slot is taken
+        Ws first = new Ws(server.port(), "role=guest&token=" + token);
+        new Ws(server.port(), "role=guest&token=" + token); // replaces the first, which hasn't relayed yet
+        assertNull(first.receive()); // the server closed the replaced socket
+    }
+
+    @Test
+    public void aGuestWhoDropsBeforeTheRelayCanReconnectAndTheRelayStillWorks() throws Exception {
+        String token = request("POST", "/__stub/pair", "4821").body;
+        Ws first = new Ws(server.port(), "role=guest&token=" + token);
+        first.s.close(); // the guest's connection drops before the phone arrives
+        Ws guest = new Ws(server.port(), "role=guest&token=" + token);
+
+        // The phone is told once, by the first guest; the reconnect doesn't tell it again.
+        assertEquals(token, guests.poll(2, TimeUnit.SECONDS));
+        assertNull(guests.poll(300, TimeUnit.MILLISECONDS));
+
+        Ws phone = new Ws(server.port(), "role=phone&token=" + token);
+        byte[] offer = "{\"t\":\"offer\"}".getBytes(StandardCharsets.UTF_8);
+        guest.send(0x1, offer);
+        Object[] got = phone.receive();
+        assertEquals(0x1, got[0]);
+        assertArrayEquals(offer, (byte[]) got[1]);
+
+        byte[] answer = "{\"t\":\"answer\"}".getBytes(StandardCharsets.UTF_8);
+        phone.send(0x1, answer);
+        got = guest.receive();
+        assertEquals(0x1, got[0]);
+        assertArrayEquals(answer, (byte[]) got[1]);
+    }
+
+    @Test
+    public void afterFramesFlowAReconnectIsRefusedAndADropEndsBothSides() throws Exception {
+        String token = request("POST", "/__stub/pair", "4821").body;
+        Ws phone = new Ws(server.port(), "role=phone&token=" + token);
+        Ws guest = new Ws(server.port(), "role=guest&token=" + token);
+        guest.send(0x1, new byte[] { 1 });
+        assertEquals(0x1, phone.receive()[0]); // a frame has crossed: the session is fixed now
+
+        expectRefused("role=guest&token=" + token);
+        phone.s.close(); // one side leaving ends the session for the other
+        assertNull(guest.receive());
     }
 
     private void expectRefused(String query) throws Exception {
