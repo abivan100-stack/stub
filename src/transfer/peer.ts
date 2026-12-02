@@ -77,6 +77,7 @@ export class Peer {
   onchange: () => void = () => {}
 
   private files = new Map<string, Blob>()
+  private accepted = new Set<string>() // outgoing batches the other side accepted
   private sinks = new Map<string, SinkFactory>()
   private queue: Ticket[] = []
   private sending = false
@@ -154,10 +155,15 @@ export class Peer {
 
   retry(t: Ticket): void {
     if (!this.connected || !['failed', 'cancelled'].includes(t.status)) return
-    if (t.dir === 'out') this.enqueue(t)
-    else {
-      t.status = 'queued'
-      t.error = undefined
+    if (t.dir === 'out') {
+      if (this.accepted.has(t.batch)) this.enqueue(t)
+      else this.reoffer(t)
+    } else {
+      // A batch we never accepted comes back as a fresh offer, so this ticket stays cancelled.
+      if (this.sinks.has(t.batch)) {
+        t.status = 'queued'
+        t.error = undefined
+      }
       this.post({ t: 'retry', id: t.id })
       this.changed()
     }
@@ -216,6 +222,20 @@ export class Peer {
     this.queue.push(t)
     this.changed()
     void this.pump()
+  }
+
+  /** The other side never accepted this file's batch, so offer it again as a new batch. */
+  private reoffer(t: Ticket): void {
+    const file = this.files.get(t.id)
+    if (!file) return
+    this.files.delete(t.id)
+    const batch = randomId()
+    t.batch = batch
+    t.id = `${batch}-01`
+    this.files.set(t.id, file)
+    this.reset(t, 'waiting')
+    this.post({ t: 'offer', batch, files: [{ id: t.id, name: t.name, size: t.size, type: t.type }] })
+    this.changed()
   }
 
   private async pump(): Promise<void> {
@@ -288,6 +308,7 @@ export class Peer {
         }
         break
       case 'accept':
+        this.accepted.add(m.batch)
         this.tickets.filter((t) => t.dir === 'out' && t.batch === m.batch && t.status === 'waiting').forEach((t) => this.enqueue(t))
         break
       case 'decline':
@@ -319,7 +340,9 @@ export class Peer {
       }
       case 'retry': {
         const t = this.find('out', m.id)
-        if (t && FINISHED.includes(t.status)) this.enqueue(t)
+        if (!t || !FINISHED.includes(t.status)) break
+        if (this.accepted.has(t.batch)) this.enqueue(t)
+        else this.reoffer(t)
         break
       }
     }
