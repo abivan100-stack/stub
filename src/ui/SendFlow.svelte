@@ -88,6 +88,7 @@
       linked = true
       onlink(link)
     } catch (e) {
+      if (!live) return // they left this screen; the attempt was cancelled
       const kind = failureOf(e)
       problem = inlineProblem(kind, 'answer')
       if (!problem) return onfail(kind as ProblemKind, detailOf(e))

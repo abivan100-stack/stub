@@ -248,7 +248,10 @@ export class Peer {
       } catch {
         if ((t.status as Status) === 'active') {
           t.status = 'failed'
-          t.error = 'Connection dropped mid-file'
+          // Channel still open: reading the file failed (changed or deleted since it was picked).
+          const readFailed = this.ch.readyState === 'open'
+          t.error = readFailed ? 'Couldn’t read this file. Pick it again.' : 'Connection dropped mid-file'
+          if (readFailed) this.post({ t: 'abort', id: t.id })
         }
       }
       this.changed()
@@ -322,6 +325,8 @@ export class Peer {
         break
       case 'abort': {
         const t = this.find('in', m.id)
+        // Already verified here: say so again, so a sender that cancelled during Checking ends on Done.
+        if (t?.status === 'done') this.post({ t: 'ok', id: t.id })
         if (!t || FINISHED.includes(t.status)) break
         if (this.incoming?.ticket === t) await this.dropIncoming()
         t.status = 'cancelled'
@@ -332,7 +337,12 @@ export class Peer {
       case 'bad':
       case 'cancel': {
         const t = this.find('out', m.id)
-        if (!t || FINISHED.includes(t.status)) break
+        // A late "ok" still wins over our own cancel: their copy is complete and verified.
+        const lateOk = m.t === 'ok' && t?.status === 'cancelled'
+        if (!t || (FINISHED.includes(t.status) && !lateOk)) break
+        // They cancelled a file we'd already started (the messages crossed): tell them we stopped,
+        // or their side keeps waiting for it.
+        if (m.t === 'cancel' && (t.status === 'active' || t.status === 'checking')) this.post({ t: 'abort', id: t.id })
         t.status = m.t === 'ok' ? 'done' : m.t === 'bad' ? 'failed' : 'cancelled'
         if (m.t === 'bad') t.error = 'Their copy did not match. Try again.'
         if (m.t === 'cancel') t.error = 'They cancelled it'
@@ -351,6 +361,17 @@ export class Peer {
 
   private async startIncoming(id: string): Promise<void> {
     const t = this.find('in', id)
+    // Already have a verified copy (the sender retried after its own late cancel): confirm it.
+    if (t?.status === 'done') return this.post({ t: 'ok', id })
+    // The sender only starts a file after finishing or aborting its last one, so anything still open is dead.
+    if (this.incoming) {
+      const old = this.incoming.ticket
+      await this.dropIncoming()
+      if (old.status === 'active') {
+        old.status = 'failed'
+        old.error = 'They stopped sending'
+      }
+    }
     const sink = t && this.sinks.get(t.batch)
     // Failed or cancelled files can be resent when the sender taps retry.
     if (!t || !sink || !['queued', 'failed', 'cancelled'].includes(t.status)) return

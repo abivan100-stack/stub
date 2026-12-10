@@ -86,7 +86,10 @@
     startingHotspot = true
     hotspotProblem = null
     try {
-      hotspot = await start()
+      const made = await start()
+      // Left while it was starting: cleanup's stopWifi() ran too early to catch it, so stop it now.
+      if (!live) return void (linked || stopWifi())
+      hotspot = made
       addresses = await hostAddresses()
     } catch (e) {
       // The old network was stopped before the new one failed: drop its Wi-Fi QR and the old address.
