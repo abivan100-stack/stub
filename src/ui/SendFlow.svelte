@@ -1,7 +1,10 @@
 <script lang="ts">
   import {
     createOffer,
+    formatShortCode,
     nfcStatus,
+    publishOffer,
+    waitForAnswer,
     shareByNfc,
     unlockLocalAddresses,
     wifiCapabilities,
@@ -33,8 +36,10 @@
   let connecting = $state(false)
   let problem = $state<string | null>(null)
   let attempt = $state(0)
+  let short = $state<string | null>(null)
   let linked = false
   let live = true
+  const stopWaiting = new AbortController()
 
   $effect(() => {
     wifiCapabilities().then((c) => (canHotspot = c.hotspot))
@@ -45,8 +50,27 @@
       .catch((e) => onfail(failureOf(e) as ProblemKind, detailOf(e)))
     return () => {
       live = false
+      stopWaiting.abort()
       if (!linked) offer?.cancel()
     }
+  })
+
+  // Short code: the other device types it, and its reply comes back through the website. Offline, it just doesn't show.
+  $effect(() => {
+    if (!offer) return
+    const payload = offer.payload
+    publishOffer(payload).then((code) => {
+      if (!code || !live) return
+      short = code
+      waitForAnswer(code, stopWaiting.signal).then(
+        (answer) => {
+          if (connecting) return
+          stage = 'scan' // shows "Connecting"
+          answered(answer)
+        },
+        () => live && (short = null), // expired
+      )
+    })
   })
 
   // Tap-to-pair: while the code is on screen, a phone that taps this one gets it.
@@ -81,6 +105,12 @@
       <h1>Let them scan this</h1>
       <p class="quiet">On the other device, open Stub and tap Receive.</p>
     </div>
+    {#if short}
+      <div class="short slip">
+        <span class="quiet">Or type this code on the other device</span>
+        <strong class="mono" aria-label="Code {short.split('').join(' ')}">{formatShortCode(short)}</strong>
+      </div>
+    {/if}
     <div class="slip panel">
       {#if offer}
         <QrCode payload={offer.payload} label="Pairing code for the other device to scan" />
@@ -162,6 +192,21 @@
     font-size: var(--t-sm);
     text-align: center;
     max-width: none; /* the global 60ch cap would push it off centre */
+  }
+  .short {
+    display: grid;
+    gap: var(--s2);
+    justify-items: center;
+    padding: var(--s4);
+    text-align: center;
+  }
+  .short span {
+    font-size: var(--t-sm);
+    max-width: none;
+  }
+  .short strong {
+    font-size: var(--t-xl);
+    letter-spacing: 0.12em;
   }
   .next {
     position: sticky;

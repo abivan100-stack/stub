@@ -1,6 +1,6 @@
 # Stub
 
-Pass files straight between two devices on the same Wi-Fi or hotspot. No internet, no account, no server, nothing uploaded.
+Pass files straight between two devices on the same Wi-Fi or hotspot. No internet, no account, no file ever uploaded. (The optional 6-character code swaps a ~100-character pairing code through the Stub website; see [Short codes](#short-codes).)
 
 - **Website:** https://stub-black.vercel.app. Open it once while online; after that it works offline.
 - **Android app:** build it from `android/` (see [Android app](#android-app)). It adds a hotspot of its own, background transfers, the share sheet, NFC tap-to-pair and "Connect a laptop".
@@ -11,7 +11,8 @@ The website and the app work together: any pair of them can connect, in either d
 
 | Situation | What to do |
 | --- | --- |
-| Both on the same Wi-Fi | One taps **Send**, the other **Receive**, and they scan each other's QR code. |
+| Both on the same Wi-Fi, with internet (laptop + laptop is easiest) | One taps **Send**. Under the QR code is a 6-character code like `7KQ-2MX`. Type it into **Got a code from another device?** on the other device's Home screen, or under the camera on its Receive screen. No scanning. |
+| Both on the same Wi-Fi, offline | One taps **Send**, the other **Receive**, and they scan each other's QR code. |
 | No shared Wi-Fi, or a phone is the hotspot (Android app) | On the phone tap **Connect another device**, then **Make a hotspot** (or, on the Send screen, **Connect through this phone**). The other device scans the Wi-Fi QR code to join, then the connect QR code, with Stub's Receive or any camera app. |
 | Phone (app) + laptop | On the phone tap **Connect another device**. It shows a 7-character code like `7KQ-2MX4`. On the laptop, open the Stub website and type it into **Got a code from a phone?**. |
 | Laptop has never opened the Stub site | On the phone's Connect screen, open **Type an address instead**. Type the address (like `192.168.0.177:8080`) into the laptop's address bar, then the PIN. The phone serves Stub itself. |
@@ -31,6 +32,16 @@ After any of these, both screens show the same 6 digits. Tap **Match** on both: 
 3. A code too long for one QR cycles through numbered frames (`2/3:…`), and the scanner collects them in any order. A code that fits is shown as is.
 4. **Receive** scans the offer, makes an answer and shows it as a QR code. Send scans that, and the channel opens.
 5. Both screens show a 6-digit code derived from both DTLS fingerprints ([`code.ts`](src/pairing/code.ts)).
+
+### Short codes
+
+Typing beats pointing a webcam at a screen. The offer and answer can't be squeezed into something typeable (the DTLS fingerprint alone is 32 random bytes), so they meet on the website instead:
+
+1. Send posts its offer to `/api/pair` ([`api/pair.ts`](api/pair.ts)) under a random 6-character Crockford base32 code and shows the code under the QR.
+2. The other device types the code, fetches the offer (read once, then deleted), makes its answer and posts it under the same code.
+3. Send polls for the answer every 1.5 s, and the data channel opens over the local network as usual.
+
+The codes live in a private Vercel Blob store (`stub-pairing`, connected to the project as `BLOB_READ_WRITE_TOKEN`) for at most 10 minutes; leftovers are swept after a day. Only connection details pass through, never files. A stranger who guessed a code could answer first, but the 6-digit **Match** check would show different digits. Offline, the code just doesn't appear and QR scanning works as before. The Android app and pages served by a phone call the deployed site, so they need internet for this too.
 
 **When a phone is the hotspot**, WebRTC can't be used: Android's WebView only uses networks that Android's ConnectivityManager knows about, and a network the phone broadcasts (its regular hotspot, Stub's local-only hotspot, or a Wi-Fi Direct group) isn't one. So everything paired through **Connect another device** goes through the phone instead. Its server ([`StubHostServer.java`](android/app/src/main/java/com/abivan/stub/StubHostServer.java)) issues a session token for the right PIN, and both devices open a WebSocket to `/__stub/ws`, which passes frames between them. [`relay.ts`](src/pairing/relay.ts) makes that WebSocket look like a data channel, so the transfer protocol is unchanged. The 6-digit check comes from the session token. The traffic is protected by the hotspot's WPA2 rather than WebRTC's DTLS.
 

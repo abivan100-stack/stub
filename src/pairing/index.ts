@@ -10,3 +10,4 @@ export { startHosting, hostAddresses, servedByPhone, pairThroughPhone, parseConn
 export { relayCode, wsChannel } from './relay'
 export type { HostInfo } from './host'
 export { encodeDirect, decodeDirect, formatDirect, directUrl } from './directcode'
+export { publishOffer, waitForAnswer, fetchOffer, publishAnswer, parseShortCode, formatShortCode } from './shortcode'
