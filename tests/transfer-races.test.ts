@@ -72,3 +72,22 @@ it('cancelling during Checking after they verified ends Done, not Cancelled (#25
   expect(states(alice)).toEqual(['done'])
   expect(states(bob)).toEqual(['done'])
 })
+
+it('a small file cancelled as it starts stays cancelled, even if it finishes before the cancel lands', async () => {
+  const { a, alice, bob } = pair()
+  a.hook = (d) => {
+    if (typeof d === 'string' && d.includes('"t":"file"') && d.includes('-02')) bob.cancel(bob.tickets[1]!)
+  }
+  alice.send([file(100_000, 'a'), file(10, 'tiny')])
+  await wait(20)
+  bob.accept(bob.pending()[0]!.id, memorySink())
+  await wait(300)
+  expect(states(alice)).toEqual(['done', 'cancelled'])
+  expect(states(bob)).toEqual(['done', 'cancelled'])
+  // Their own retry still works.
+  a.hook = undefined
+  bob.retry(bob.tickets[1]!)
+  await wait(300)
+  expect(states(alice)).toEqual(['done', 'done'])
+  expect(states(bob)).toEqual(['done', 'done'])
+})

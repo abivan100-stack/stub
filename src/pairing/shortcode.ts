@@ -5,8 +5,13 @@
 const API: string = import.meta.env.VITE_PAIR_API ?? 'https://stub-black.vercel.app/api/pair'
 // Crockford base32, as in directcode.ts. 6 characters never decode as a phone's direct code (7+).
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
-const POLL_MS = 1500
+const POLL_MS = 1500 // then SLOW_POLL_MS after the first minute, to go easy on the store
+const SLOW_POLL_MS = 4000
 const WAIT_MS = 10 * 60_000
+// A network with no internet (a phone hotspot) can hang a request for minutes instead of failing.
+const REQUEST_MS = 8000
+const deadline = (signal?: AbortSignal) =>
+  signal && AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]) : (signal ?? AbortSignal.timeout(REQUEST_MS))
 
 export function newShortCode(): string {
   return [...crypto.getRandomValues(new Uint8Array(6))].map((b) => ALPHABET[b & 31]).join('')
@@ -22,7 +27,12 @@ export const formatShortCode = (code: string) => `${code.slice(0, 3)}-${code.sli
 
 async function put(key: string, payload: string): Promise<boolean> {
   // text/plain POST is a "simple" request: no CORS preflight.
-  const res = await fetch(`${API}?k=${key}`, { method: 'POST', body: payload, headers: { 'content-type': 'text/plain' } })
+  const res = await fetch(`${API}?k=${key}`, {
+    method: 'POST',
+    body: payload,
+    headers: { 'content-type': 'text/plain' },
+    signal: deadline(),
+  })
   if (res.status === 409) return false
   if (!res.ok) throw new Error(`Couldn't share the code (${res.status})`)
   return true
@@ -30,7 +40,7 @@ async function put(key: string, payload: string): Promise<boolean> {
 
 /** null when it isn't there (yet); throws when offline. */
 async function take(key: string, signal?: AbortSignal): Promise<string | null> {
-  const res = await fetch(`${API}?k=${key}`, { signal, cache: 'no-store' })
+  const res = await fetch(`${API}?k=${key}`, { signal: deadline(signal), cache: 'no-store' })
   if (res.status === 404) return null
   if (!res.ok) throw new Error(`Couldn't read the code (${res.status})`)
   return res.text()
@@ -51,14 +61,14 @@ export async function publishOffer(payload: string): Promise<string | null> {
 
 /** Resolves with the receiver's answer; rejects when aborted or after 10 minutes. Network blips are retried. */
 export function waitForAnswer(code: string, signal: AbortSignal): Promise<string> {
-  const deadline = Date.now() + WAIT_MS
+  const start = Date.now()
   return new Promise((resolve, reject) => {
     const tick = async () => {
       if (signal.aborted) return reject(signal.reason)
-      if (Date.now() > deadline) return reject(new Error('expired'))
+      if (Date.now() - start > WAIT_MS) return reject(new Error('expired'))
       const answer = await take(`${code}.a`, signal).catch(() => null)
       if (answer) return resolve(answer)
-      setTimeout(tick, POLL_MS)
+      setTimeout(tick, Date.now() - start < 60_000 ? POLL_MS : SLOW_POLL_MS)
     }
     tick()
   })

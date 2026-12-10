@@ -14,6 +14,10 @@ interface StubWifi {
 
 const wifi = registerPlugin<StubWifi>('StubWifi')
 
+// Bumped by every start or join, so a late caller can tell whether its network is still the current one.
+let epoch = 0
+export const wifiEpoch = () => epoch
+
 export async function wifiCapabilities(): Promise<{ hotspot: boolean; join: boolean }> {
   if (!Capacitor.isNativePlatform()) return { hotspot: false, join: false }
   return wifi.capabilities()
@@ -26,6 +30,7 @@ export async function wifiCapabilities(): Promise<{ hotspot: boolean; join: bool
  * If both fail the first error is the one shown.
  */
 export async function startHotspot(): Promise<WifiCredentials> {
+  epoch++
   try {
     return await wifi.startHotspot()
   } catch (firstError) {
@@ -42,6 +47,7 @@ export async function startHotspot(): Promise<WifiCredentials> {
  * can't see a hotspot on 5 or 6 GHz; to a local-only hotspot when a laptop can't join "DIRECT-...".
  */
 export async function switchHotspot(toDirect: boolean): Promise<WifiCredentials> {
+  epoch++
   if (toDirect) {
     await wifi.stopHotspot().catch(() => {})
     return wifi.startDirectGroup()
@@ -50,7 +56,10 @@ export async function switchHotspot(toDirect: boolean): Promise<WifiCredentials>
   return wifi.startHotspot()
 }
 
-export const joinWifi = (w: WifiCredentials): Promise<{ ssid: string }> => wifi.joinWifi(w)
+export function joinWifi(w: WifiCredentials): Promise<{ ssid: string }> {
+  epoch++
+  return wifi.joinWifi(w)
+}
 
 /** Undo whichever of the two this device did. Safe to call any time. */
 export function stopWifi(): void {

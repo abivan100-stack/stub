@@ -38,8 +38,8 @@ After any of these, both screens show the same 6 digits. Tap **Match** on both: 
 Typing beats pointing a webcam at a screen. The offer and answer can't be squeezed into something typeable (the DTLS fingerprint alone is 32 random bytes), so they meet on the website instead:
 
 1. Send posts its offer to `/api/pair` ([`api/pair.ts`](api/pair.ts)) under a random 6-character Crockford base32 code and shows the code under the QR.
-2. The other device types the code, fetches the offer (read once, then deleted), makes its answer and posts it under the same code.
-3. Send polls for the answer every 1.5 s, and the data channel opens over the local network as usual.
+2. The other device types the code, fetches the offer, makes its answer and posts it under the same code. Only the first answer is kept, so a second device gets "Someone else already answered".
+3. Send polls for the answer (every 1.5 s for a minute, then every 4 s), and the data channel opens over the local network as usual. Each request gives up after 8 s, so a network with no internet fails fast.
 
 The codes live in a private Vercel Blob store (`stub-pairing`, connected to the project as `BLOB_READ_WRITE_TOKEN`) for at most 10 minutes; leftovers are swept after a day. Only connection details pass through, never files. A stranger who guessed a code could answer first, but the 6-digit **Match** check would show different digits. Offline, the code just doesn't appear and QR scanning works as before. The Android app and pages served by a phone call the deployed site, so they need internet for this too.
 

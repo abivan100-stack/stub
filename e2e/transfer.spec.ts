@@ -93,7 +93,7 @@ test('pairs two devices and sends a verified file', async ({ browser }) => {
   await shot(bob, '10-queue')
 })
 
-// Stand-in for /api/pair (api/pair.ts): one store shared by both "devices", read-once like the real one.
+// Stand-in for /api/pair (api/pair.ts): one store shared by both "devices", no overwrites like the real one.
 async function fakePairApi(pages: Page[]) {
   const store = new Map<string, string>()
   for (const p of pages)
@@ -105,7 +105,6 @@ async function fakePairApi(pages: Page[]) {
         return r.fulfill({ status: 201 })
       }
       const body = store.get(key)
-      store.delete(key)
       return r.fulfill(body === undefined ? { status: 404 } : { status: 200, body })
     })
 }

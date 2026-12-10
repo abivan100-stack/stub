@@ -2,13 +2,17 @@
 // Only the ~100-character WebRTC description passes through. Files still go device to device.
 //
 //   POST /api/pair?k=7KQ2MX.o  body = pairing code  -> 201, or 409 if that key is taken
-//   GET  /api/pair?k=7KQ2MX.o                       -> 200 code (deleted once read), or 404
+//   GET  /api/pair?k=7KQ2MX.o                       -> 200 code, or 404 (none, or over 10 minutes old)
 //
-// ".o" holds the sender's offer and ".a" the receiver's answer. The 6-digit Match check on both
-// screens still catches anyone who guessed a code and answered first.
+// ".o" holds the sender's offer and ".a" the receiver's answer. Nothing is deleted on read, so a
+// lost response or a receiver that backs out can just try again. Only the first answer is kept
+// (no overwrite), and the 6-digit Match check catches anyone who guessed a code and answered first.
 //
 // Storage: the project's private Vercel Blob store, called over its REST API (the same calls
 // @vercel/blob makes) so this repo doesn't pull in a 940 KB SDK for three requests.
+
+// Node's process.env, without pulling Node's types into the browser build's tsconfig.
+declare const process: { env: Record<string, string | undefined> }
 
 const KEY = /^[0-9A-HJKMNP-TV-Z]{6}\.[oa]$/
 const PAYLOAD = /^[A-Za-z0-9_-]{20,1000}$/
@@ -43,23 +47,22 @@ async function write(path: string, body: string): Promise<number> {
     },
   })
   if (res.ok) return 201
-  // A 4xx here means the store refused to overwrite: someone already holds this code.
-  return res.status < 500 ? 409 : 502
+  const text = await res.text()
+  if (res.status === 409 || /already exists/i.test(text)) return 409 // someone holds this code
+  console.error('[pair] blob put', res.status, text.slice(0, 200)) // e.g. a bad or expired token
+  return 502
 }
 
-async function take(path: string): Promise<string | null> {
+async function read(path: string): Promise<string | null> {
   const { auth, storeId } = blob()
   const url = `https://${storeId}.private.blob.vercel-storage.com/${path}`
   const res = await fetch(`${url}?cache=0`, { headers: auth })
   if (res.status === 404) return null
-  if (!res.ok) throw new Error(`blob ${res.status}`)
+  if (!res.ok) {
+    console.error('[pair] blob get', res.status)
+    throw new Error(`blob ${res.status}`)
+  }
   const body = await res.text()
-  // One reader per code. A failed delete only leaves it for the age check and the 1-day sweep.
-  await fetch(`${API}/delete`, {
-    method: 'POST',
-    headers: { ...auth, 'content-type': 'application/json' },
-    body: JSON.stringify({ urls: [url] }),
-  }).catch(() => {})
   const modified = Date.parse(res.headers.get('last-modified') ?? '')
   return Date.now() - modified > MAX_AGE_MS ? null : body
 }
@@ -72,7 +75,7 @@ export default {
     const path = `pair/${key}`
     try {
       if (request.method === 'GET') {
-        const body = await take(path)
+        const body = await read(path)
         return body === null ? reply(404) : reply(200, body)
       }
       if (request.method === 'POST') {

@@ -84,6 +84,7 @@ export class Peer {
   private incoming: Incoming | null = null
   private work: Promise<void> = Promise.resolve()
   private samples = new WeakMap<Ticket, { at: number; bytes: number }>()
+  private cancelledHere = new Set<string>() // incoming files we cancelled; only our own retry reopens them
 
   constructor(private ch: RTCDataChannel) {
     ch.bufferedAmountLowThreshold = LOW
@@ -147,6 +148,7 @@ export class Peer {
       } else {
         if (this.incoming?.ticket === t) await this.dropIncoming()
         t.status = 'cancelled'
+        this.cancelledHere.add(t.id)
         this.post({ t: 'cancel', id: t.id })
       }
       this.changed()
@@ -160,6 +162,7 @@ export class Peer {
       else this.reoffer(t)
     } else {
       // A batch we never accepted comes back as a fresh offer, so this ticket stays cancelled.
+      this.cancelledHere.delete(t.id)
       if (this.sinks.has(t.batch)) {
         t.status = 'queued'
         t.error = undefined
@@ -374,7 +377,7 @@ export class Peer {
     }
     const sink = t && this.sinks.get(t.batch)
     // Failed or cancelled files can be resent when the sender taps retry.
-    if (!t || !sink || !['queued', 'failed', 'cancelled'].includes(t.status)) return
+    if (!t || !sink || !['queued', 'failed', 'cancelled'].includes(t.status) || this.cancelledHere.has(id)) return
     this.reset(t, 'active')
     try {
       this.incoming = { ticket: t, sink: await sink(t), hashes: [] }

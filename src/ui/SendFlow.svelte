@@ -66,7 +66,7 @@
         (answer) => {
           if (connecting) return
           stage = 'scan' // shows "Connecting"
-          answered(answer)
+          answered(answer, true)
         },
         () => live && (short = null), // expired
       )
@@ -80,7 +80,7 @@
     return () => shareByNfc([])
   })
 
-  async function answered(text: string) {
+  async function answered(text: string, viaCode = false) {
     connecting = true
     problem = null
     try {
@@ -90,8 +90,9 @@
     } catch (e) {
       if (!live) return // they left this screen; the attempt was cancelled
       const kind = failureOf(e)
-      problem = inlineProblem(kind, 'answer')
-      if (!problem) return onfail(kind as ProblemKind, detailOf(e))
+      // A reply that came through the website has no QR to rescan, so any failure ends the attempt.
+      problem = viaCode ? null : inlineProblem(kind, 'answer')
+      if (!problem) return onfail(kind === 'bad-code' || kind === 'wrong-step' ? 'network' : kind, detailOf(e))
       connecting = false
       attempt++
     }
