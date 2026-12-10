@@ -15,7 +15,7 @@ Read this first. README.md explains the product and code; this file is the worki
 - After a native or web change, run `npm run build && npx cap sync android`, then `assembleDebug`. Copy the APK to `Stub-debug.apk` in the repo root (git-ignored) and send it to the owner. It installs over the old app because it uses the same debug key from this PC.
 - Pushing to `main` deploys the website to https://stub-black.vercel.app (Vercel, git-connected).
 
-## Status (2026-12-02)
+## Status (2026-12-10)
 
 Engineering skills use GitHub Issues with the default triage labels.
 
@@ -24,16 +24,38 @@ Works on real devices (confirmed by the owner):
 - Phone app + laptop through **Connect another device** (WebSocket relay via the phone's server): on a shared Wi-Fi and on the phone's own regular hotspot.
 
 Not yet confirmed on hardware:
+- 6-character short codes (`api/pair.ts`, `src/pairing/shortcode.ts`): laptop to laptop and laptop to APK. Covered by e2e with a faked API; the live endpoint was checked with curl on the deployment.
 - Stub's **Make a hotspot**. It now starts a regular local-only hotspot first, because Windows refuses `DIRECT-` Wi-Fi Direct networks. The owner hit that error before the change.
 - NFC tap-to-pair, Wi-Fi Direct, background transfers over 1 GB.
-- Bug-audit fixes #10–#19 (covered by unit, JVM and e2e tests). These still need a device check: #14 (a failed hotspot switch clears the stale Wi-Fi QR and address), #15 (no partial file left in Download/Stub when the final save fails), and #16 (the transfer notification clears after a tiny file; the hotspot notification stays).
+- Bug-audit fixes #10–#19 and #23–#29 (covered by unit, JVM and e2e tests). These still need a device check: #14 (a failed hotspot switch clears the stale Wi-Fi QR and address), #15 (no partial file left in Download/Stub when the final save fails), #16 (the transfer notification clears after a tiny file; the hotspot notification stays), #28 (a hotspot started after Back is stopped) and #29 (a duplicate download shows its real "name (1)").
 
 Open questions / ideas not started:
+- `/api/pair` has no rate limit. If abuse shows up, add a Vercel Firewall rate-limit rule on `/api/pair` (no code needed).
 - If a laptop can't see the local-only hotspot, the phone may have put it on 6 GHz. Ask for the band shown on the phone.
 - APK updates are manual (install over the old one). Options discussed but not chosen: an in-app "update available" check, live web-code updates, or Play internal testing.
 - versionCode is still 1 in `android/app/build.gradle`.
 
 ## Recent changes (newest first)
+
+- Bug-audit round 2 fixes (issues #23–#29):
+  - #23: a cancel that crosses the start of that file gets an abort back from the sender (`Peer.receive` 'cancel'). `startIncoming` drops any file still open.
+  - #24: a file the sender can no longer read fails as "Couldn't read this file" and aborts the receiver (`Peer.pump`).
+  - #25: a late "ok" beats the sender's own cancel during Checking. An abort or restart for a file the receiver already verified is answered with "ok".
+  - #26: `Offer.cancel` clears the connect timer (`attempt.abort`). `SendFlow` ignores failures after leaving.
+  - #27: `RemotePair` closes a relay link that arrives after leaving the screen.
+  - #28: `HostFlow.makeHotspot` stops a hotspot that came up after leaving the screen.
+  - #29: "Saved to" shows the name MediaStore actually stored (`StubFilesPlugin.storedName`).
+  - Review follow-ups:
+    - A late hotspot is stopped only if no network was started or joined since (`wifiEpoch` in `hotspot.ts`).
+    - A receiver's own cancel can't be reopened by a crossing start (`Peer.cancelledHere`).
+    - Short codes:
+      - Requests time out after 8 s, and polling slows to 4 s after a minute.
+      - Codes are no longer deleted on read.
+      - A reply that came through the website fails to the error screen, since there's nothing to rescan.
+      - The API returns 502 (logged) for store errors other than "already exists".
+    - `api/` is now type-checked and tested (`tests/pair-api.test.ts`).
+
+- Short codes: Send shows a 6-character code under the QR. The other device types it on Home (**Got a code from another device?**) or on Receive, and the offer and answer swap through `/api/pair` (Vercel function + private Blob store `stub-pairing`, plain REST, no SDK). Offline, the code is hidden. `.env.http` points e2e at a dead port; tests fake the API.
 
 - Bug-audit fixes (issues #10–#19):
   - #10: a chunk the receiver can't save fails the transfer on both sides (`Peer.chunk`). Before, both sides showed Verified with bytes missing.

@@ -1,7 +1,11 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import {
     acceptOffer,
+    fetchOffer,
     joinWifi,
+    parseShortCode,
+    publishAnswer,
     nfcStatus,
     pairThroughPhone,
     parseConnectUrl,
@@ -20,8 +24,18 @@
   import QrCode from './QrCode.svelte'
   import Scanner from './Scanner.svelte'
 
-  let { onlink, onfail, onback }: { onlink: (l: Link) => void; onfail: (k: ProblemKind, detail?: string) => void; onback: () => void } =
-    $props()
+  let {
+    onlink,
+    onfail,
+    onback,
+    code: startCode,
+  }: {
+    onlink: (l: Link) => void
+    onfail: (k: ProblemKind, detail?: string) => void
+    onback: () => void
+    /** A short code typed on Home: start with it instead of the camera. */
+    code?: string
+  } = $props()
 
   let answer = $state<Answer | null>(null)
   let reading = $state<string | null>(null)
@@ -33,6 +47,9 @@
   let nfcOn = $state(false)
   let linked = false
   let gone = false
+  let typed = $state('')
+  // The answer went back through the website, so there's no reply QR to show.
+  let answerSent = $state(false)
 
   nfcStatus().then((s) => (nfcOn = s.read && s.enabled))
 
@@ -56,19 +73,27 @@
     }
   })
 
-  async function scanned(text: string) {
+  async function scanned(text: string, short?: string) {
     problem = null
     const wifi = parseWifiQr(text)
     if (wifi) return useWifi(wifi)
     const phone = parseConnectUrl(text)
     if (phone) return connectToPhone(text, phone)
-    reading = 'Reading code'
+    reading = short ? 'Connecting' : 'Reading code'
     try {
       // With camera permission, the reply carries real LAN addresses instead of ".local" names
       // (matters when the code was pasted rather than scanned).
       await unlockLocalAddresses()
       const a = await acceptOffer(text)
       if (gone) return a.cancel()
+      if (short) {
+        // If the website can't take the reply, fall back to showing it as a QR code.
+        answerSent = await publishAnswer(short, a.payload).then(
+          () => true,
+          () => false,
+        )
+        if (gone) return a.cancel()
+      }
       answer = a
       a.link.then(
         (l) => {
@@ -86,6 +111,34 @@
       reading = null
     }
   }
+
+  async function useShortCode(text: string) {
+    const short = parseShortCode(text)
+    if (!short) {
+      problem = 'Codes are 6 characters, like 7KQ-2MX. Check it on the other screen.'
+      return
+    }
+    problem = null
+    reading = 'Getting their code'
+    let offer: string | null
+    try {
+      offer = await fetchOffer(short)
+    } catch {
+      reading = null
+      problem = 'Couldn’t reach the Stub website. Check this device is online, or scan their code instead.'
+      return
+    }
+    reading = null
+    if (gone) return
+    if (!offer) {
+      problem = 'No code like that. Check it, or tap Send again on the other device (each code works once, for 10 minutes).'
+      return
+    }
+    await scanned(offer, short)
+  }
+
+  // Only the code it opened with; later prop changes don't restart pairing.
+  untrack(() => startCode && useShortCode(startCode))
 
   /** A phone's connect link: pair through that phone's relay (works on its hotspot, no WebRTC). */
   async function connectToPhone(url: string, phone: { base: string; pin: string }) {
@@ -155,9 +208,35 @@
       {#if reading}
         <p class="wait mono" role="status">{reading}</p>
       {:else}
-        {#key attempt}<Scanner onresult={scanned} label="Camera view for scanning their code" />{/key}
+        {#key attempt}<Scanner onresult={(t) => scanned(t)} label="Camera view for scanning their code" />{/key}
       {/if}
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+    </div>
+    <form
+      class="typed"
+      onsubmit={(e) => {
+        e.preventDefault()
+        if (!reading) useShortCode(typed)
+      }}
+    >
+      <label for="short-code">Or type the code shown under theirs</label>
+      <div class="row">
+        <input
+          id="short-code"
+          class="mono"
+          bind:value={typed}
+          placeholder="7KQ-2MX"
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck="false"
+        />
+        <button class="btn small" type="submit" disabled={!typed.trim() || !!reading}>Connect</button>
+      </div>
+    </form>
+  {:else if answerSent}
+    <div class="copy">
+      <h1>Connecting</h1>
+      <p class="quiet" role="status">Waiting for the other device</p>
     </div>
   {:else}
     <div class="copy">
@@ -171,6 +250,28 @@
 </main>
 
 <style>
+  .typed {
+    display: grid;
+    gap: var(--s2);
+    font-size: var(--t-sm);
+  }
+  .typed .row {
+    display: flex;
+    gap: var(--s2);
+  }
+  .typed input {
+    flex: 1;
+    min-width: 0;
+    min-height: 40px;
+    padding: 0 var(--s3);
+    border: var(--line) solid var(--rule);
+    border-radius: var(--radius);
+    background: var(--slip);
+    color: var(--ink);
+    font-size: var(--t-md);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
   .byhand {
     display: grid;
     gap: var(--s3);

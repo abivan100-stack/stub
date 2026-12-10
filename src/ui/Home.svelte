@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { decodeDirect, directUrl } from '../pairing'
+  import { decodeDirect, directUrl, parseShortCode } from '../pairing'
   import { bytes, plural } from './format'
   import { THEMES, savedTheme, setTheme, type Theme } from './theme'
 
@@ -11,6 +11,7 @@
     onclearshared,
     onhost,
     codeEntry = false,
+    onshortcode,
   }: {
     onsend: () => void
     onreceive: () => void
@@ -19,8 +20,10 @@
     onclearshared?: () => void
     /** Android app only: show the phone's address so a laptop can pair without scanning. */
     onhost?: () => void
-    /** Web only: type the short code a phone shows under "Connect a laptop". */
+    /** Web only: type the short code a phone shows under "Connect a laptop", or one shown under Send. */
     codeEntry?: boolean
+    /** A 6-character code from another device's Send screen. */
+    onshortcode?: (code: string) => void
   } = $props()
 
   let theme = $state<Theme>(savedTheme())
@@ -37,9 +40,11 @@
 
   function goToPhone(e: SubmitEvent) {
     e.preventDefault()
+    const short = parseShortCode(code)
+    if (short && onshortcode) return onshortcode(short)
     const target = decodeDirect(code)
     if (!target) {
-      codeProblem = 'That isn’t a phone code. Check it on the phone and try again.'
+      codeProblem = 'That isn’t a Stub code. Check it on the other device and try again.'
       return
     }
     // The phone serves Stub itself; the PIN rides in the #fragment, which never leaves this browser.
@@ -100,7 +105,7 @@
   <div class="more">
   {#if codeEntry}
     <form class="phonecode" onsubmit={goToPhone}>
-      <label for="phone-code">Got a code from a phone?</label>
+      <label for="phone-code">Got a code from another device?</label>
       <div class="row">
         <input
           id="phone-code"

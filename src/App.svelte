@@ -21,6 +21,7 @@
   let problem = $state<ProblemKind>('network')
   let problemDetail = $state('')
   let hostWithHotspot = $state(false)
+  let receiveCode = $state<string | undefined>()
   // In the Android app every file ships inside the APK, so it is offline from the first launch.
   const native = Capacitor.isNativePlatform()
   let offlineReady = $state(native || !!navigator.serviceWorker?.controller)
@@ -89,7 +90,8 @@
     {shared}
     onclearshared={() => (shared = [])}
     onsend={() => (view = 'send')}
-    onreceive={() => (view = 'receive')}
+    onreceive={() => ((receiveCode = undefined), (view = 'receive'))}
+    onshortcode={(c) => ((receiveCode = c), (view = 'receive'))}
     onhost={native ? () => ((hostWithHotspot = false), (view = 'host')) : undefined}
     codeEntry={!native}
   />
@@ -105,7 +107,7 @@
     onhotspot={native ? () => ((hostWithHotspot = true), (view = 'host')) : undefined}
   />
 {:else if view === 'receive'}
-  <ReceiveFlow onlink={linked} onfail={fail} onback={home} />
+  <ReceiveFlow onlink={linked} onfail={fail} onback={home} code={receiveCode} />
 {:else if view === 'verify' && link}
   <Verify code={link.code} onmatch={() => (view = 'transfer')} onmismatch={() => fail('mismatch')} />
 {:else if view === 'transfer' && peer && link}

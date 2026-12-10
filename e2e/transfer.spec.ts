@@ -93,6 +93,47 @@ test('pairs two devices and sends a verified file', async ({ browser }) => {
   await shot(bob, '10-queue')
 })
 
+// Stand-in for /api/pair (api/pair.ts): one store shared by both "devices", no overwrites like the real one.
+async function fakePairApi(pages: Page[]) {
+  const store = new Map<string, string>()
+  for (const p of pages)
+    await p.context().route('http://127.0.0.1:9/api/pair?*', (r) => {
+      const key = new URL(r.request().url()).searchParams.get('k')!
+      if (r.request().method() === 'POST') {
+        if (store.has(key)) return r.fulfill({ status: 409 })
+        store.set(key, r.request().postData()!)
+        return r.fulfill({ status: 201 })
+      }
+      const body = store.get(key)
+      return r.fulfill(body === undefined ? { status: 404 } : { status: 200, body })
+    })
+}
+
+test('a 6-character code typed on Home pairs two devices with no scanning', async ({ browser }) => {
+  const opts = { permissions: ['camera'] }
+  const alice = await (await browser.newContext(opts)).newPage()
+  const bob = await (await browser.newContext(opts)).newPage()
+  await fakePairApi([alice, bob])
+
+  await alice.goto('/')
+  await alice.getByRole('button', { name: /^Send/ }).click()
+  const shown = alice.getByLabel(/^Code /)
+  await expect(shown).toBeVisible()
+  const code = (await shown.textContent())!
+  expect(code).toMatch(/^[0-9A-HJKMNP-TV-Z]{3}-[0-9A-HJKMNP-TV-Z]{3}$/)
+
+  await bob.goto('/')
+  await bob.getByLabel('Got a code from another device?').fill('ZZZ-ZZZ') // nobody made this one
+  await bob.getByRole('button', { name: 'Connect' }).click()
+  await expect(bob.getByText('No code like that')).toBeVisible()
+  await bob.getByLabel('Or type the code shown under theirs').fill(code.toLowerCase())
+  await bob.getByRole('button', { name: 'Connect' }).click()
+
+  const verify = alice.locator('.sr-only', { hasText: 'Your code is' })
+  await expect(verify).toBeAttached({ timeout: 20_000 })
+  await expect(bob.locator('.sr-only', { hasText: 'Your code is' })).toHaveText((await verify.textContent())!)
+})
+
 test('a Wi-Fi code from a hotspot shows join-by-hand details on the web', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: /^Receive/ }).click()
@@ -204,12 +245,12 @@ test('a short phone code on the Stub website goes straight to the phone, PIN fil
   })
 
   await page.goto('/')
-  await page.getByLabel('Got a code from a phone?').fill('nope')
+  await page.getByLabel('Got a code from another device?').fill('nope')
   await page.getByRole('button', { name: 'Connect' }).click()
-  await expect(page.getByText('That isn’t a phone code')).toBeVisible()
+  await expect(page.getByText('That isn’t a Stub code')).toBeVisible()
 
   const code = formatDirect(encodeDirect({ ip: '127.0.0.1', port: 5174, pin: '4821' })).toLowerCase()
-  await page.getByLabel('Got a code from a phone?').fill(code)
+  await page.getByLabel('Got a code from another device?').fill(code)
   await page.getByRole('button', { name: 'Connect' }).click()
 
   await expect(page.getByRole('heading', { name: 'Enter the PIN on the phone' })).toBeVisible()

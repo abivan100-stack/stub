@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -100,6 +101,7 @@ public class StubFilesPlugin extends Plugin {
                     done.put(MediaStore.Downloads.IS_PENDING, 0);
                     resolver().update(t.uri, done, null, null);
                 }
+                if (t.uri != null) t.name = storedName(t.uri, t.name);
                 JSObject r = new JSObject();
                 r.put("uri", contentUri(t).toString());
                 r.put("savedTo", t.uri != null ? "Download/" + FOLDER + "/" + t.name : "Stub's app folder: " + t.name);
@@ -159,7 +161,7 @@ public class StubFilesPlugin extends Plugin {
             t.uri = resolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
             if (t.uri == null) throw new IllegalStateException("MediaStore refused the file");
             t.out = new BufferedOutputStream(resolver().openOutputStream(t.uri), 1 << 20);
-            t.name = name; // MediaStore adds " (1)" itself if the name is taken
+            t.name = name; // MediaStore may add " (1)"; close() reads back the stored name
         } else {
             // ponytail: Android 7 to 9 save to Stub's own folder (no storage permission needed).
             // Add WRITE_EXTERNAL_STORAGE (maxSdkVersion 28) if those phones need the public Downloads.
@@ -179,6 +181,16 @@ public class StubFilesPlugin extends Plugin {
 
     private ContentResolver resolver() {
         return getContext().getContentResolver();
+    }
+
+    /** The name MediaStore actually gave the file: it adds " (1)" when the name is taken. */
+    private String storedName(Uri uri, String fallback) {
+        try (Cursor c = resolver().query(uri, new String[] { MediaStore.MediaColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (Exception ignored) {
+            // Keep the requested name; the file itself is saved either way.
+        }
+        return fallback;
     }
 
     private static String safeName(String name) {

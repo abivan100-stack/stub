@@ -9,6 +9,7 @@
     startHotspot,
     switchHotspot,
     stopWifi,
+    wifiEpoch,
     toWifiQr,
     wifiCapabilities,
     type HostInfo,
@@ -86,7 +87,12 @@
     startingHotspot = true
     hotspotProblem = null
     try {
-      hotspot = await start()
+      const mine = wifiEpoch() + 1
+      const made = await start()
+      // Left while it was starting: cleanup's stopWifi() ran too early to catch it, so stop it now,
+      // unless another screen has started or joined a network since (stopWifi stops whatever is up).
+      if (!live) return void (linked || wifiEpoch() !== mine || stopWifi())
+      hotspot = made
       addresses = await hostAddresses()
     } catch (e) {
       // The old network was stopped before the new one failed: drop its Wi-Fi QR and the old address.

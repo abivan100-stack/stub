@@ -13,6 +13,8 @@
   let busy = $state(false)
   let problem = $state<string | null>(null)
   let input = $state<HTMLInputElement>()
+  let live = true
+  $effect(() => () => (live = false))
 
   $effect(() => input?.focus())
 
@@ -31,8 +33,12 @@
     busy = true
     problem = null
     try {
-      onlink(await pairThroughPhone(pin))
+      const l = await pairThroughPhone(pin)
+      // Left this screen while the relay was still connecting: don't pull them into Verify.
+      if (!live) return l.close()
+      onlink(l)
     } catch (err) {
+      if (!live) return
       busy = false
       problem = err instanceof Error ? err.message : String(err)
       if (err instanceof PinError) {

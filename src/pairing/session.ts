@@ -133,11 +133,12 @@ export async function createOffer(): Promise<Offer> {
   channel.binaryType = 'arraybuffer'
   await pc.setLocalDescription(await pc.createOffer())
   await gathered(pc)
+  let attempt: ReturnType<typeof opened> | undefined
   return {
     payload: await encodeDescription(pc.localDescription!),
     async complete(answer) {
       const desc = await decode(answer, 'answer')
-      const attempt = opened(pc, Promise.resolve(channel))
+      attempt = opened(pc, Promise.resolve(channel))
       try {
         await pc.setRemoteDescription(desc)
       } catch (e) {
@@ -146,7 +147,8 @@ export async function createOffer(): Promise<Offer> {
       }
       return attempt.link
     },
-    cancel: () => pc.close(),
+    // Stops the connect timer too, so a cancelled attempt can't report a timeout later.
+    cancel: () => (attempt ? attempt.abort() : pc.close()),
   }
 }
 
@@ -175,7 +177,7 @@ export async function acceptOffer(offer: string): Promise<Answer> {
     await pc.setLocalDescription(await pc.createAnswer())
     await gathered(pc)
     const payload = await encodeDescription(pc.localDescription!)
-    return { payload, link: attempt.link, cancel: () => pc.close() }
+    return { payload, link: attempt.link, cancel: attempt.abort }
   } catch (e) {
     attempt.abort()
     throw e
